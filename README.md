@@ -1,4 +1,4 @@
-# Туннельная маршрутизация YouTube / Instagram / LinkedIn / Telegram через RaspberryPi → VPS
+# Туннельная маршрутизация YouTube / Instagram / LinkedIn / Telegram, Cardinal, Modirum и Guitar Pro через RaspberryPi → VPS
 
 Перезапускаемый (идемпотентный) bash-скрипт, который настраивает MikroTik так, чтобы трафик к
 заданным ресурсам уходил **не напрямую в интернет**, а через RaspberryPi (192.168.88.186),
@@ -20,6 +20,7 @@
 - [Команды скрипта](#команды-скрипта)
 - [Что именно маршрутизируется](#что-именно-маршрутизируется)
 - [Обновление IP-списков по расписанию](#обновление-ip-списков-по-расписанию)
+- [Почему обновление состоит из двух стадий](#почему-обновление-состоит-из-двух-стадий)
 - [Приёмочные тесты](#приёмочные-тесты)
 - [Файлы проекта](#файлы-проекта)
 - [Как добавить ресурс или свой IP](#как-добавить-ресурс-или-свой-ip)
@@ -71,8 +72,8 @@
 | 4 | raw: `action=notrack` для LAN → vpn-dst | отключает conntrack (иначе ACK-и клиентов считаются invalid и `forward drop invalid` их режет) |
 | 5 | raw: `action=notrack` для vpn-dst → LAN | то же для обратного направления (ответы RaspberryPi) |
 | 6 | filter: `chain=forward action=accept connection-state=established,related,untracked` (ставится первым) | пропускает notrack-и соединения через forward |
-| 7 | списки адресов `vpn-youtube`, `vpn-instagram`, `vpn-telegram`, `vpn-linkedin` + объединяющий `vpn-dst` | то, что попадает в туннель |
-| 8 | RouterOS-скрипт `vpn-ips-update` + планировщик `vpn-ips-update` (ежедневно 04:30) | обновление списков из готовых IP-листов на GitHub |
+| 7 | списки адресов `vpn-youtube`, `vpn-instagram`, `vpn-telegram`, `vpn-linkedin`, `vpn-extra` + объединяющий `vpn-dst` | то, что попадает в туннель |
+| 8 | RouterOS-скрипты `vpn-ips-update` (стейджинг), `vpn-ips-apply` (применение) и `vpn-host-sync` (добор wildcard-имён) + планировщики `vpn-ips-update` (ежедневно 04:30) и `vpn-host-sync` (каждые 5 мин) | обновление списков: готовые IP-листы с GitHub + резолв имён на роутере + подхват имён из wildcard-зон |
 
 Важные особенности реализации:
 
@@ -137,8 +138,9 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cp .env.example .env"
   подставляет и в bash-часть, и **во встроенные RouterOS-скрипты** (`:local LAN/GW/TBL/DST/STAGE`,
   `:local LISTS`, `start-time=`, комментарии `AUTO:<list>`) при каждом запуске — править вручную
   ничего не нужно: поменяли `.env` → запустили `--setup`.
-* Имена служебных объектов (`vpn-setup`, `vpn-ips-update`, тег `vpn-tunnel:`, списки по сервисам
-  `vpn-youtube` / `vpn-instagram` / `vpn-telegram` / `vpn-linkedin`) не настраиваются — они фиксированы.
+* Имена служебных объектов (`vpn-setup`, `vpn-ips-update`, `vpn-ips-apply`, тег `vpn-tunnel:`,
+  списки по сервисам `vpn-youtube` / `vpn-instagram` / `vpn-telegram` / `vpn-linkedin` /
+  `vpn-extra`) не настраиваются — они фиксированы.
 * Другой файл вместо `.env`: `ENV_FILE=/path/secret.env bash setup-mikrotik-routing.sh --verify`
   (пригодится, если доступы лежат вне каталога проекта).
 * Файл можно хранить и с Windows-переносами строк: скрипт срезает `\r` при чтении (иначе символ
@@ -181,19 +183,23 @@ sed -i 's/\r$//' setup-mikrotik-routing.sh
    env file: /mnt/e/Code/setup-wg-tunnel/.env
    settings: http://192.168.88.1/rest (user <логин>, password ***) | LAN 192.168.88.0/24 | tunnel gw 192.168.88.186
              table vpn | list vpn-dst | staging vpn-stage | refresh 04:30:00
-   router: RB2011UiAS-2HnD | RouterOS 7.23.2 | uptime ...
+   router: RB2011UiAS-2HnD | RouterOS 7.24.4 | uptime ...
    tunnel gateway 192.168.88.186 reachable
 == Push RouterOS scripts ==
   RouterOS script 'vpn-ips-update' created|updated
+  RouterOS script 'vpn-ips-apply' created|updated
+  RouterOS script 'vpn-host-sync' created|updated
   RouterOS script 'vpn-setup' created|updated
 == Apply configuration (vpn-setup) ==
    vpn-setup finished
 == Refresh IP lists (vpn-ips-update) ==
-   vpn-ips-update finished in NN s
-== Address lists ==      (vpn-dst: 171, youtube 110, instagram 33, telegram 10, linkedin 18)
+   stage 1/2 vpn-ips-update finished in 34s
+   stage 2/2 vpn-ips-apply finished in 19s
+   vpn-host-sync finished in 2s
+== Address lists ==      (vpn-dst: 176, youtube 108, instagram 34, telegram 10, linkedin 18, extra 6)
 == Routing == / == Firewall rules tagged 'vpn-tunnel:' == / == Scripts and scheduler ==
 == Acceptance tests (https from this host) ==
-   PASS ...   (7 строк)
+   PASS ...   (9 строк)
 all acceptance tests PASSED
 ```
 
@@ -210,12 +216,12 @@ bash setup-mikrotik-routing.sh [режим]
 
 | Режим | Что делает |
 |-------|------------|
-| *(без аргумента)*, `--setup`, `--all` | полный цикл: preflight → заливка RouterOS-скриптов → `vpn-setup` → `vpn-ips-update` → отчёт + приёмочные тесты |
-| `--update`, `--update-only` | только обновить IP-списки сейчас (`vpn-ips-update`) + показать размеры списков и лог |
-| `--verify` | ничего не меняет: печатает routing table/маршрут, правила с тегом `vpn-tunnel:`, скрипты и планировщик, размеры списков, хвост лога `vpn-*` |
-| `--test` | только curl-тесты (7 URL) с проверкой, что remote IP попадает в `vpn-dst` |
-| `--cleanup` | удалить всё, что создал скрипт: правила по тегу, списки, таблицу `vpn`, маршрут, планировщик, файлы и RouterOS-скрипты |
-| `--print-rsc` | напечатать встроенные RouterOS-скрипты `vpn-setup` и `vpn-ips-update` (для проверки/копипаста) |
+| *(без аргумента)*, `--setup`, `--all` | полный цикл: preflight → заливка RouterOS-скриптов → `vpn-setup` → `vpn-ips-update` + `vpn-ips-apply` + `vpn-host-sync` → отчёт + приёмочные тесты |
+| `--update`, `--update-only` | только обновить IP-списки сейчас (`vpn-ips-update` → `vpn-ips-apply` → `vpn-host-sync`) + показать размеры списков и лог |
+| `--verify` | ничего не меняет: печатает routing table/маршрут, правила с тегом `vpn-tunnel:`, скрипты и планировщики, размеры списков, хвост лога `vpn-*` |
+| `--test` | только curl-тесты (9 URL) с проверкой, что remote IP попадает в `vpn-dst` |
+| `--cleanup` | удалить всё, что создал скрипт: правила по тегу, списки, таблицу `vpn`, маршрут, оба планировщика, файлы и RouterOS-скрипты |
+| `--print-rsc` | напечатать встроенные RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` (для проверки/копипаста) |
 | `-h`, `--help`, `help` | краткая справка |
 
 Коды возврата: `0` — успех; `1` — ошибка применения конфигурации или обновления списков;
@@ -243,6 +249,7 @@ TABLE=vpn                       # имя таблицы маршрутизаци
 DST_LIST=vpn-dst                # объединяющий список (его читают mangle/raw)
 STAGE_LIST=vpn-stage            # служебный список-стейджинг
 SCHED_TIME=04:30:00             # время ежедневного обновления IP-листов
+SYNC_INTERVAL=5m                # как часто доборы wildcard-имён (*.3ds.modirum.com)
 ```
 
 > Значения подставляются и в bash-часть, и в тексты встроенных RouterOS-скриптов при каждом
@@ -262,64 +269,174 @@ SCHED_TIME=04:30:00             # время ежедневного обновл
 | `vpn-instagram` | AS32934 (Meta) | Instagram + FB CDN |
 | `vpn-telegram` | AS62041, AS59930, AS44907, AS211157 | Telegram |
 | `vpn-linkedin` | AS14413 (LinkedIn) **+** резолв имён на роутере | LinkedIn отдаётся через anycast Cloudflare (104.18.x / 172.64.x), этих адресов в AS14413 нет |
-| `vpn-dst` | объединение четырёх списков выше | именно его читают правила mangle/raw |
+| `vpn-extra` | только резолв имён на роутере | ресурсы, которых нет ни в одном ASN-листе: `client.cardinaltrusted.com` (3-D Secure / CardinalCommerce), ACS Modirum (`acs[1-3].3ds.modirum.com` + wildcard `*.3ds.modirum.com`) и CDN Guitar Pro (`player-assets` / `assets-wp` / `assets-ps` / `msb-assets` + wildcard `*.guitar-pro.eu`) |
+| `vpn-dst` | объединение пяти списков выше | именно его читают правила mangle/raw |
 | `vpn-stage` | служебный (стейджинг) | пуст между обновлениями |
 
-Домены, которые дополнительно резолвятся на роутере для LinkedIn (`:local LIHOSTS`):
-`linkedin.com`, `www.linkedin.com`, `api.linkedin.com`, `static.licdn.com`, `media.licdn.com`,
-`www.lnkd.in`, `lnkd.in`, `business.linkedin.com` — их `/32` добавляются в `vpn-linkedin`.
+**Имена, которые резолвит роутер.** В `vpn-ips-update` есть список `:local HOSTS` в формате
+`"<список>|<имя>"` — тот же разделитель `|`, что и у источников `SRCS`:
 
-Размеры списков после последнего обновления: `vpn-dst` 171, `vpn-youtube` 110, `vpn-instagram` 33,
-`vpn-telegram` 10, `vpn-linkedin` 18 записей. Цифры меняются вместе с данными на GitHub —
+```
+"vpn-linkedin|linkedin.com"; "vpn-linkedin|www.linkedin.com"; …; "vpn-extra|client.cardinaltrusted.com";
+"vpn-extra|acs.3ds.modirum.com"; …; "vpn-extra|*.3ds.modirum.com";
+"vpn-extra|player-assets.guitar-pro.eu"; …; "vpn-extra|*.guitar-pro.eu"
+```
+
+Резолв устроен не как «одно имя → один адрес», и это важно:
+
+* `:resolve` возвращает **только первую A-запись**, а у имени за Cloudflare их две
+  (`client.cardinaltrusted.com` → `104.18.23.157` и `104.18.22.157`), причём Cloudflare отдаёт их в
+  разном порядке от запроса к запросу, и клиент соединяется с любой. Поэтому стейджится не только
+  результат `:resolve`;
+* после резолва скрипт **один раз проходит по кэшу DNS роутера** (`/ip dns cache`) — это тот самый
+  кэш, из которого получают ответы клиенты LAN — и добавляет в стейджинг **все** A-записи, в имени
+  которых встречается имя хоста. Так подхватываются и адреса CNAME-цели (`<хост>.cdn.cloudflare.net`),
+  где и живёт второй anycast-адрес;
+* `/ip dns cache` — меню со своими особенностями: `find where name=…` там фильтр игнорирует (возвращает
+  весь кэш), а `find where type="A"` работает. Поэтому перебираются только A-записи, а имена
+  сравниваются уже в скрипте (см. «Диагностика и грабли»).
+
+**Wildcard-имена (`*.зона`).** Запись вида `"vpn-extra|*.3ds.modirum.com"` означает «любое имя этой
+зоны». Такую запись роутер **не резолвит** (`*.3ds.modirum.com` — это шаблон, а не имя; `:resolve`
+на нём всегда падает) и **не может перечислить** — в DNS нет списка имён зоны. Единственное место, где
+имя такой зоны появляется, — **кэш DNS роутера**, и попадает оно туда тогда, когда это имя спросил
+клиент LAN. Отсюда два механизма:
+
+* `vpn-ips-update` пропускает wildcard-записи на этапе резолва (в логе
+  `*.3ds.modirum.com is a wildcard - taken from the DNS cache`) и добирает их из кэша DNS по
+  **суффиксу** (`.3ds.modirum.com`), а не по подстроке — как обычные имена;
+* лёгкий скрипт `vpn-host-sync` повторяет тот же добор каждые `SYNC_INTERVAL` (по умолчанию 5 минут),
+  чтобы новое имя зоны попало в туннель сразу, а не в 04:30. Он только **добавляет**: чистку
+  устаревших адресов делает ночное обновление, которое пересобирает списки целиком.
+
+**Зачем это Modirum.** Зона `3ds.modirum.com` — не открытый wildcard (проверено DoH-запросами:
+произвольное имя отдаёт NXDOMAIN, а сам `3ds.modirum.com` — пустой ответ). Реально существуют
+`acs.3ds.modirum.com` … `acs3.3ds.modirum.com` (`185.42.168.143-146`) — ACS-кластер 3-D Secure
+Modirum MDpay. Они перечислены в `HOSTS` явно (резолвятся каждую ночь, участвуют в тестах), а запись
+`*.3ds.modirum.com` — страховка: если ACS выдаст браузеру новое имя той же зоны (например `acs4…`),
+оно подхватится из кэша DNS. Напрямую (мимо туннеля) ACS недоступен: `curl` с роутера на
+`https://acs.3ds.modirum.com/robots.txt` не проходит, а через туннель тот же запрос отдаёт `200` —
+это и есть доказательство, что ресурс реально ходит через туннель.
+
+**Зачем это Guitar Pro.** Зона `guitar-pro.eu` устроена так же (открытого wildcard в DNS нет:
+произвольное имя и `www` → NXDOMAIN, сам `guitar-pro.eu` → пустой ответ), но причина другая — ресурс не
+заблокирован, а должен ходить через туннель по требованию владельца стенда. Реальные имена (найдены по
+Certificate Transparency и проверены DoH-запросами): `player-assets`, `player-assets-staging`,
+`player-assets-dev`, `assets-wp`, `assets-ps`, `msb-assets`, `msb-assets-dev`, `msb-assets-staging` —
+это CDN ассетов Guitar Pro. Все они отдают **одну и ту же** пару anycast-адресов Cloudflare
+(`104.21.77.55`, `172.67.204.213`), поэтому в `HOSTS` достаточно продакшн-имён (`player-assets`,
+`assets-wp`, `assets-ps`, `msb-assets`): резолв любого из них кладёт в `vpn-dst` оба адреса, и трафик
+остальных имён зоны (включая `-dev`/`-staging`, они на тех же адресах) идёт через туннель уже с первого
+запроса. Запись `*.guitar-pro.eu` — страховка на случай, если CDN переедет на новые имена или адреса.
+
+Размеры списков после последнего обновления: `vpn-dst` 180, `vpn-youtube` 111, `vpn-instagram` 34,
+`vpn-telegram` 10, `vpn-linkedin` 17, `vpn-extra` 8 (четыре адреса Modirum + два anycast-адреса
+Cardinal/Cloudflare + два anycast-адреса Guitar Pro). Цифры меняются вместе с данными на GitHub —
 актуальные всегда видны в `--verify`.
 
 ---
 
 ## Обновление IP-списков по расписанию
 
-Обновление выполняет **сам роутер** (RouterOS-скрипт `vpn-ips-update`): скачивает листы через
-`/tool fetch`, парсит их, кладёт в `vpn-stage`, затем переносит в боевые списки. Внешний сервер
-для этого не нужен, расписание работает без участия компьютера.
+Обновление выполняет **сам роутер**: RouterOS-скрипт `vpn-ips-update` скачивает листы через
+`/tool fetch`, парсит их, резолвит имена из `:local HOSTS` и складывает всё в `vpn-stage`, а второй
+скрипт `vpn-ips-apply` переносит стейджинг в боевые списки. Внешний сервер для этого не нужен,
+расписание работает без участия компьютера.
 
 * Планировщик: `name=vpn-ips-update`, `start-time=04:30:00`, `interval=1d`,
-  `on-event="/system script run vpn-ips-update"`.
+  `on-event="/system script run vpn-ips-update; /system script run vpn-ips-apply"` (обе стадии подряд).
+* Второй планировщик: `name=vpn-host-sync`, `interval=5m`, `on-event="/system script run vpn-host-sync"`
+  — частый добор wildcard-имён (`*.3ds.modirum.com`, `*.guitar-pro.eu`) из кэша DNS. Если добавлять нечего,
+  скрипт молчит и ничего не пишет в лог; при добавлении — `vpn-host-sync: vpn-extra + <addr>/32 (<имя>)`.
+  Частота задаётся `SYNC_INTERVAL` в `.env` и применяется через `--setup`.
+* Ограничение `vpn-host-sync`: он видит **только кэш DNS**. Если адрес wildcard-зоны убрать из списков, а
+  запись имени в кэше уже истекла (у Cloudflare-имён `*.guitar-pro.eu` TTL 300 с), вернуть его сможет лишь
+  тот, кто резолвит имя заново — ночной прогон или `--update`. Проверено на стенде: после `--update` кэш
+  свежий и удалённый `104.21.77.55` (`player-assets.guitar-pro.eu`) возвращается одним запуском
+  `vpn-host-sync`, а без прогретого кэша скрипт молчит — и это правильное поведение, а не сбой.
 * Обновить, не дожидаясь расписания: `bash setup-mikrotik-routing.sh --update`.
 * Изменить время: поменять `SCHED_TIME` в `.env` и запустить `--setup` — планировщик пересоздастся
   (значение подставляется во встроенный `vpn-setup.rsc` автоматически, править его вручную не нужно).
-* Поведение при сбое: если не скачался ни один источник, в лог попадает
-  `vpn-ips-update: nothing staged, keeping the existing lists`, а списки остаются прежними
-  (частичные сбои считаются в `failed sources: N`).
+* Поведение при сбое: если не скачался ни один источник, стейджинг пуст, в лог попадает
+  `vpn-ips-apply: nothing staged, keeping the existing lists`, а списки остаются прежними
+  (частичные сбои считаются в `failed sources: N` у `vpn-ips-update`).
+* **Частичный сбой источников уменьшает списки.** Упавшая загрузка ASN-листа просто не попадает в
+  стейджинг, а `vpn-ips-apply` пересобирает список целиком — так ночной прогон 2026-11-14 с
+  `failed sources: 2` оставил от `vpn-youtube` 47 записей вместо 107 (`vpn-dst` 176 → 114), и это никак
+  себя не проявило, кроме размеров. Лечится обычным `--update` (следующий удачный прогон вернёт полный
+  набор). Поэтому в разборе жалоб смотреть надо не только `--test`, но и `failed sources:` / размеры
+  списков в `--verify`.
 * Строки в логе роутера (видны в `--verify`): `staged N prefixes for <list>`,
-  `resolved <host> -> <ip>`, `vpn-linkedin = 18 entries (18 staged, 0 duplicate(s) skipped)`,
-  `vpn-dst = 171 entries (staged 171, duplicates 0), failed sources: 0`, `done`.
-* Ночное обновление подтверждено логом роутера: `2026-09-20 04:30:31 … vpn-linkedin = 18 entries …`
-  → `vpn-dst = 171 entries … done` — то есть список обновляется без участия компьютера.
+  `resolved <host> -> <ip>`, `DNS cache scanned (297 A records)`,
+  `staged 172 entries, failed sources: 1`, `done` — это стадия 1 (`vpn-ips-update`); и
+  `vpn-linkedin = 18 entries (18 staged, 0 duplicate(s) skipped)`,
+  `vpn-dst = 172 entries (staged 172, duplicates 0)`, `done` — стадия 2 (`vpn-ips-apply`).
+* Ночное обновление подтверждено логом роутера: `2026-10-08 04:30:31 … vpn-youtube = 108 entries …`
+  → `vpn-ips-update: done` — то есть списки обновляются без участия компьютера (запись сделана до
+  разделения обновления на стадии, поэтому в логе одно имя скрипта).
 * Несколько `failed sources` в отчёте — не ошибка: если один из ASN-файлов недоступен,
   остальные источники всё равно попадают в списки (в реальном ночном прогоне было
   `failed sources: 1`, при этом все четыре списка наполнились).
 * Счётчик `duplicates` — это адреса, которые уже есть в списке под другим комментарием
   (например, добавленные вручную): они не перезаписываются и ошибкой не считаются.
 
+### Почему обновление состоит из двух стадий
+
+RouterOS **обрывает скрипт, запущенный через REST API, ровно через 60 секунд**: ответ приходит
+`{"detail":"Session closed","error":400,"message":"Bad Request"}`, и скрипт действительно убивается
+на середине (проверено на этом стенде: `:delay 80s` в скрипте, запущенном `POST /system/script/run`,
+до конца не доходит). Полный цикл обновления в 60 секунд не укладывается — на RB2011 это
+скачивание восьми источников (~25 с) + резолв и проход по кэшу DNS (~10 с) + перенос в списки (~35 с).
+Поэтому обновление разбито так, чтобы **каждый REST-вызов укладывался в лимит**:
+
+| Стадия | RouterOS-скрипт | Что делает | Время |
+|--------|-----------------|------------|-------|
+| 1 | `vpn-ips-update` | скачивает листы, парсит, резолвит имена, наполняет `vpn-stage` | ~35 с |
+| 2 | `vpn-ips-apply` | переносит `vpn-stage` в боевые списки и в `vpn-dst` | ~35 с |
+| 3 | `vpn-host-sync` | добирает wildcard-имена из кэша DNS (обычно делать нечего) | ~2 с |
+
+* `--update` делает **два** REST-вызова (по одному на стадию) и печатает время каждой:
+  `stage 1/2 vpn-ips-update finished in 34s`, `stage 2/2 vpn-ips-apply finished in 35s`.
+* Планировщик запускает обе стадии одной строкой (`;`) — ограничение 60 с относится только к
+  REST-сессии, у планировщика её нет.
+* Побочная польза: стадия 2 никогда не смешивает «свежие» и «старые» данные — она применяет ровно
+  то, что лежит в `vpn-stage`.
+
 ---
 
 ## Приёмочные тесты
 
-`--test` (и полный прогон в конце) делает 7 HTTPS-запросов с этого хоста и проверяет не только
+`--test` (и полный прогон в конце) делает 10 HTTPS-запросов с этого хоста и проверяет не только
 код ответа, но и «валидность» контента и то, что трафик реально ушёл в туннель:
 
-| Тест | URL | Маркер в теле | Мин. размер |
-|------|-----|---------------|-------------|
-| youtube | `https://www.youtube.com/` | `youtube` | 20 000 B |
-| googlevideo | `https://redirector.googlevideo.com/report_mapping` | — | 100 B |
-| instagram | `https://www.instagram.com/` | `instagram` | 20 000 B |
-| cdninstagram | `https://static.cdninstagram.com/robots.txt` | — | 100 B |
-| linkedin | `https://www.linkedin.com/` | `linkedin` | 20 000 B |
-| telegram | `https://telegram.org/` | `telegram` | 5 000 B |
-| tme | `https://t.me/telegram` | `telegram` | 2 000 B |
+| Тест | URL | Маркер в теле | Мин. размер | Допустимые коды |
+|------|-----|---------------|-------------|-----------------|
+| youtube | `https://www.youtube.com/` | `youtube` | 20 000 B | `200` |
+| googlevideo | `https://redirector.googlevideo.com/report_mapping` | — | 100 B | `200` |
+| instagram | `https://www.instagram.com/` | `instagram` | 20 000 B | `200` |
+| cdninstagram | `https://static.cdninstagram.com/robots.txt` | — | 100 B | `200` |
+| linkedin | `https://www.linkedin.com/legal/user-agreement` | `linkedin` | 20 000 B | `200` |
+| telegram | `https://telegram.org/` | `telegram` | 5 000 B | `200` |
+| tme | `https://t.me/telegram` | `telegram` | 2 000 B | `200` |
+| cardinal | `https://client.cardinaltrusted.com/` | — | 100 B | `200`, `403` |
+| modirum | `https://acs.3ds.modirum.com/robots.txt` | `User-agent` | 10 B | `200` |
+| guitarpro | `https://assets-wp.guitar-pro.eu/robots.txt` | `User-agent` | 10 B | `200` |
+
+Про Modirum отдельно: запрос «в корень» (`https://acs.3ds.modirum.com/`) как приёмочный тест **не
+годится** — ACS сбрасывает поток на простой GET (это адрес, куда 3DS-флоу делает POST), и `curl`
+возвращает код `000`; принять `000` в допустимые нельзя, потому что так же выглядит и заблокированный
+прямой доступ. А `robots.txt` тот же ACS отдаёт нормально (`200`, тело `User-agent: *` / `Disallow: /`),
+и заодно доказано, что напрямую (мимо туннеля) этот же запрос не проходит.
+
+Про LinkedIn: корень `https://www.linkedin.com/` теперь отвечает **не браузеру** Cloudflare-challenge
+(`403`, 5 КБ, `<title>Just a moment...</title>`), поэтому тест идёт на публичную страницу
+`/legal/user-agreement` — она отдаётся нормально (`200`, ~180 КБ, в `<title>` есть `LinkedIn`).
+Проверка маршрутизации от этого не страдает: remote IP по-прежнему обязан быть в `vpn-dst`.
 
 Для каждого запроса проверяются четыре условия:
 
-1. HTTP-код `200`;
+1. HTTP-код входит в список допустимых (`200` везде, кроме `client.cardinaltrusted.com`: он за
+   Cloudflare и на простой GET отвечает `403` — здесь проверяется маршрутизация, а не код ответа);
 2. размер тела ≥ минимума (отсекает пустые ответы и заглушки провайдера);
 3. наличие ожидаемого маркера в теле (`200` без валидного контента — не успех);
 4. **remote IP ответа попадает в `vpn-dst`** — это и есть доказательство, что соединение шло через туннель,
@@ -338,7 +455,7 @@ SCHED_TIME=04:30:00             # время ежедневного обновл
 
 | Файл | Назначение |
 |------|------------|
-| `setup-mikrotik-routing.sh` | **главный скрипт**: вся логика, REST-транспорт, чтение `.env` и встроенные RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-cleanup` |
+| `setup-mikrotik-routing.sh` | **главный скрипт**: вся логика, REST-транспорт, чтение `.env` и встроенные RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` |
 | `.env` | **(в git не хранится)** логины/пароли и параметры стенда; скрипт читает его рядом с собой |
 | `.env.example` | шаблон `.env` без секретов: `cp .env.example .env` и вписать свои значения |
 | `.gitignore` | игнорирует `.env` и локальные логи |
@@ -398,8 +515,19 @@ SCHED_TIME=04:30:00             # время ежедневного обновл
    `vpn-youtube;vpn-instagram;vpn-telegram;vpn-linkedin;vpn-dst;vpn-stage`);
 3. добавьте имя списка в цикл разбора в `vpn-ips-update.rsc` (`:foreach l in={"vpn-youtube";...}`),
    иначе он останется только в `vpn-stage`;
-4. для доменов, которые надо резолвить на роутере, допишите хост в `:local LIHOSTS`;
-5. запустите `bash setup-mikrotik-routing.sh` (полный цикл) и убедитесь, что новый список
+4. для доменов, которые надо резолвить на роутере, допишите пару `"<список>|<имя>"` в `:local HOSTS`
+   (для нового имени нужен и свой список — см. п. 2);
+5. для **целой зоны** используйте wildcard-запись `"<список>|*.<зона>"` (например
+   `"vpn-extra|*.3ds.modirum.com"`): она не резолвится, а набирается из кэша DNS роутера — то есть из
+   имён, которые спросили клиенты LAN. Такую запись нужно продублировать в `:local WILD` внутри
+   `vpn-host-sync.rsc`, иначе частый добор (каждые `SYNC_INTERVAL`) её не увидит и имя попадёт в туннель
+   только после ночного обновления. Помните, что **до первого запроса клиента** адресов у такой зоны не
+   будет: пока имя никто не спросил, роутер о нём не знает;
+6. если имена зоны известны заранее (Certificate Transparency + DoH-проверка), перечислите их явно по
+   п. 4: тогда адреса попадут в туннель **с первого запроса**, а wildcard останется страховкой. Именно
+   так сделано для `*.guitar-pro.eu`: у зоны нет DNS-wildcard, но все её имена отдают одну пару
+   Cloudflare-адресов, поэтому четырёх продакшн-имён в `HOSTS` достаточно для всей зоны;
+7. запустите `bash setup-mikrotik-routing.sh` (полный цикл) и убедитесь, что новый список
    наполнился в `--verify`.
 
 Шаблон URL — обычный текстовый файл с одним префиксом в строке; строки с `#` и `:` (комментарии
@@ -411,6 +539,23 @@ SCHED_TIME=04:30:00             # время ежедневного обновл
 ## Диагностика и грабли
 
 Всё ниже — реальные проблемы, найденные при отладке этого стенда, и их решения.
+
+**Скрипт, запущенный через REST, убивается через 60 секунд.** `POST /system/script/run` держит
+соединение до конца работы скрипта, но ровно на 60-й секунде отвечает
+`{"detail":"Session closed","error":400,"message":"Bad Request"}`, и скрипт **действительно
+обрывается** на середине (проверено `:delay 80s` — до конца не доходит). Отсюда и две стадии
+обновления (`vpn-ips-update` + `vpn-ips-apply`) и их тайминги в `--update`. Если в выводе появилось
+`Session closed` — скрипт не доделал работу; для стадии 2 это означает, что часть списков осталась
+прежней, для стадии 1 — что в `vpn-stage` лежит неполный набор (повторный `--update` всё выправит).
+
+**Разовый `{"detail":"interrupted"}` на REST-запуске.** На стенде один раз встретилось: 
+`POST /system/script/run` обрывает работающий скрипт с ответом
+`{"detail":"interrupted","error":400,"message":"Bad Request"}` — это не ошибка скрипта, он успевает
+сделать часть работы и останавливается на середине (по логу видно, где именно: в тот раз — перед
+проходом по кэшу DNS). Лечится повторным `--update`. Помните: `--setup` перед обновлением
+**очищает** управляемые списки, поэтому обрыв стадии 1 сразу после `--setup` оставит списки пустыми
+(в тестах будет `vpn-dst entries: 0`) — скрипт предупреждает об этом строкой
+`if this followed --setup the lists are empty now - run --update again`.
 
 **Ошибки RouterOS-скрипта не попадают в лог роутера.** Если скрипт запущен через REST API
 (`POST /system/script/run`), текст ошибки возвращается **в теле HTTP-ответа**, а не в `/log`.
@@ -439,10 +584,38 @@ SCHED_TIME=04:30:00             # время ежедневного обновл
 (например, вручную), вызывает ошибку при `add`. Она перехвачена и считается как `duplicate(s) skipped`
 — обновление из-за неё не падает, ручная запись сохраняется.
 
+**`/ip dns cache` не фильтруется по `name`.** `find where name=<имя>` в этом меню **игнорирует**
+условие и возвращает весь кэш (на стенде это давало 300+ «найденных» записей на одно имя), а имя
+внутри кэша хранится с точкой на конце. Зато `find where type="A"` работает: скрипт перебирает
+только A-записи и сравнивает имена сам (`:find $dn $h`). `print as-value` для этого меню тоже не
+годится — возвращает пустые словари.
+
 **Ложный `cannot resolve <host>`.** Резолвер на нагруженном роутере иногда не отвечает с первого
 раза, из-за чего хостенейм пропадал из `vpn-linkedin` на сутки. Теперь `:resolve` повторяется
 3 раза с паузой 2 с, а успешный резолв логируется **до** попытки `add` (иначе при совпадении
 anycast-адреса двух имён лог вводил в заблуждение).
+
+**Wildcard-имя (`*.зона`) резолвить нельзя.** `:resolve "*.3ds.modirum.com"` — это не имя, а шаблон:
+вызов всегда падает, и если такой вызвать «как есть», в отчёте появится фиктивный
+`cannot resolve *.3ds.modirum.com`. Поэтому wildcard-записи в `HOSTS` распознаются по ведущей `*`,
+пропускаются в цикле резолва (в логе `*.3ds.modirum.com is a wildcard - taken from the DNS cache`) и
+добираются только из кэша DNS роутера — причём по суффиксу (`.3ds.modirum.com`), а не по подстроке.
+Практическое следствие: **пока ни один клиент LAN не спросил имя этой зоны, адресов у wildcard-записи
+нет** — и это нормально, роутер физически не может «перечислить» зону. Проверка суффикса сделана
+через `:pick` (сравнение хвоста строки), потому что `ends-with` в RouterOS нет.
+
+**`/32` в списке адресов хранится без маски.** `address=185.42.168.145/32` при добавлении
+нормализуется в `185.42.168.145`, и в JSON API видно уже `"address":"185.42.168.145"`. Из-за этого
+`find where list=X and address=<ip>/32` не находит запись: сравнение в `vpn-host-sync` сначала
+пробует адрес **без** маски и только потом с ней — иначе каждая пятиминутная проверка «не находила»
+уже существующие адреса и в лог попадало `+ <ip>` («добавлено»), хотя добавить не удавалось
+(`already have such entry` съедался `on-error`).
+
+**Комментарий `#` в RouterOS-скрипте — только отдельной строкой.** `:set zone ... # пояснение`
+даёт `expected end of command (line N column M)`, и REST-запуск скрипта падает целиком (так падал
+`vpn-host-sync` при первом заходе — ошибка возвращается в теле HTTP-ответа и печатается как
+`RouterOS script 'vpn-host-sync' failed`). Встроенные скрипты пишутся bash-heredoc'ом, поэтому
+соблазн поставить комментарий «в хвост» строки велик — не делайте этого.
 
 **Свежий `PATCH` иногда читается как старый.** Сразу после записи `GET /system/script` может
 вернуть предыдущий `source` (кэш). Подождите/перечитайте — «устаревший» размер скрипта в отчёте
@@ -479,8 +652,8 @@ bash setup-mikrotik-routing.sh --cleanup
 
 Удаляется **всё, что создал скрипт**: правила mangle/raw/filter с тегом `vpn-tunnel:`
 (включая легаси-правила непроверенных экспериментов), списки `vpn-*`, `toVPN*`, таблица `vpn`
-и маршрут в ней, планировщик `vpn-ips-update`, файлы `vpn-*` на роутере и сами RouterOS-скрипты
-`vpn-setup` / `vpn-ips-update` / `vpn-cleanup`.
+и маршрут в ней, планировщики `vpn-ips-update` и `vpn-host-sync`, файлы `vpn-*` на роутере и сами
+RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup`.
 
 Не трогается: интернет-доступ, WAN/LAN, DHCP/DNS роутера, остальные правила firewall, а также
 настройка туннеля на RaspberryPi и VPS (их снос — вне задачи этого скрипта).
@@ -504,8 +677,8 @@ bash setup-mikrotik-routing.sh --cleanup
 
 Детали стенда:
 
-* MikroTik: RB2011UiAS-2HnD, RouterOS 7.23.2 (mipsbe), интерфейсы `ether1` (WAN) и `bridge` (LAN);
-  REST API — `http://192.168.88.1/rest` (сервис `www`).
+* MikroTik: RB2011UiAS-2HnD, RouterOS 7.24.4 (mipsbe; схема проверялась и на 7.23.2), интерфейсы
+  `ether1` (WAN) и `bridge` (LAN); REST API — `http://192.168.88.1/rest` (сервис `www`).
 * RaspberryPi: сам ходит в сеть через `192.168.88.1` (default, metric 100), а для Google/Telegram
   у него свои маршруты через `tun0` — поэтому роутеру достаточно указать его шлюзом.
 * VPN-подсеть VPS: `10.10.20.0/24` (адрес RPi в туннеле — `10.10.20.36/32`).
@@ -535,24 +708,87 @@ bash setup-mikrotik-routing.sh --cleanup
 4. **Не было автообновления.** Добавлены скрипт `vpn-ips-update`, планировщик (04:30) и ручной `--update`.
 5. **Не было правил firewall для асимметричного пути.** Добавлены `raw notrack` (в обе стороны) и
    `filter accept connection-state=...,untracked`.
+6. **Терялся второй anycast-адрес Cloudflare.** `:resolve` возвращает только **первую** A-запись, а у
+   Cloudflare-имён их две и порядок ответа меняется от запроса к запросу. Из-за этого часть соединений
+   к `www.linkedin.com` шла напрямую. Теперь после резолва скрипт один раз проходит по кэшу DNS
+   роутера и стейджит **все** A-записи имени (включая CNAME-цель `<хост>.cdn.cloudflare.net`).
+7. **`client.cardinaltrusted.com` не был в списках вообще.** Ни один ASN-лист его не покрывает, поэтому
+   имя добавлено в `:local HOSTS` как `vpn-extra|client.cardinaltrusted.com` — новый список
+   `vpn-extra` (не мешает разбивке по сервисам) и восьмой приёмочный тест.
+8. **Обновление не укладывалось в лимит REST.** Выяснилось, что RouterOS убивает скрипт, запущенный
+   через REST API, **ровно через 60 секунд** (`Session closed`), а полный цикл на RB2011 занимает
+   ~70 с. Обновление разделено на `vpn-ips-update` (скачать/резолвить/застейджить) и `vpn-ips-apply`
+   (применить) — каждый REST-вызов укладывается в лимит с запасом.
+9. **`*.3ds.modirum.com` (ACS 3-D Secure от Modirum) не был в списках, а сам wildcard роутеру «не по
+   зубам».** DoH-запросы показали: открытого wildcard в зоне нет (произвольное имя → NXDOMAIN,
+   `3ds.modirum.com` → пустой ответ), реально существуют `acs.3ds.modirum.com` … `acs3.3ds.modirum.com`
+   (`185.42.168.143-146`); напрямую (мимо туннеля) они не отвечают — `curl` с роутера на
+   `https://acs.3ds.modirum.com/robots.txt` не проходит, а через туннель тот же запрос даёт `200`.
+   Сделано: явные записи `acs[1-3].3ds.modirum.com` в `:local HOSTS` **плюс** поддержка wildcard-записей
+   (формат `"<список>|*.<зона>"` — суффиксный добор из кэша DNS, без попыток `:resolve`) и лёгкий скрипт
+   `vpn-host-sync` с планировщиком на каждые 5 минут, чтобы новое имя зоны попадало в туннель почти
+   сразу, а не в 04:30. Добавлен девятый приёмочный тест
+   (`https://acs.3ds.modirum.com/robots.txt`, ожидается `200`).
+10. **`*.guitar-pro.eu` (CDN ассетов Guitar Pro) не ходил через туннель — добавлен по запросу владельца
+    стенда.** Открытого wildcard в зоне тоже нет (`www` и произвольное имя → NXDOMAIN, apex → пустой
+    ответ). Реальные имена найдены по Certificate Transparency (`player-assets`, `player-assets-staging`,
+    `player-assets-dev`, `assets-wp`, `assets-ps`, `msb-assets`, `msb-assets-dev`, `msb-assets-staging`) и
+    проверены DoH: все отдают **одну и ту же** пару anycast-адресов Cloudflare `104.21.77.55` /
+    `172.67.204.213`. Прямой доступ при этом работает (корень отдаёт `404` — это альбом ассетов, а не
+    сайт), то есть цель — предсказуемый маршрут через туннель, а не обход блокировки. Сделано: продакшн-
+    имена в `:local HOSTS`, wildcard `"vpn-extra|*.guitar-pro.eu"` — и в `HOSTS` (ночной резолв), и в
+    `:local WILD` у `vpn-host-sync` (частый добор), десятый приёмочный тест
+    (`https://assets-wp.guitar-pro.eu/robots.txt`, `200`, тело `User-agent: *`). После `--update`:
+    `vpn-extra = 8`, `vpn-dst = 176`, в логе `resolved player-assets.guitar-pro.eu -> 104.21.77.55` и
+    `*.guitar-pro.eu is a wildcard - taken from the DNS cache`.
 
-### Последний приёмочный прогон (2026-09-20)
+### Последний приёмочный прогон (2026-11-14)
 
 | # | URL | HTTP | Размер, B | Remote IP | В `vpn-dst` | Маркер |
 |---|-----|------|-----------|-----------|-------------|--------|
-| 1 | `https://www.youtube.com/` | 200 | 923 975 | 74.125.131.198 | да | ok |
-| 2 | `https://redirector.googlevideo.com/report_mapping` | 200 | 1 119 974 | 74.125.131.198 | да | — |
-| 3 | `https://www.instagram.com/` | 200 | 410 789 | 57.144.222.34 | да | ok |
-| 4 | `https://static.cdninstagram.com/robots.txt` | 200 | 1 055 | 57.144.222.192 | да | — |
-| 5 | `https://www.linkedin.com/` | 200 | 144 024 | 104.18.41.41 | да | ok |
+| 1 | `https://www.youtube.com/` | 200 | 874 802 | 74.125.131.198 | да | ok |
+| 2 | `https://redirector.googlevideo.com/report_mapping` | 200 | 641 049 | 74.125.131.198 | да | — |
+| 3 | `https://www.instagram.com/` | 200 | 391 433 | 57.145.4.34 | да | ok |
+| 4 | `https://static.cdninstagram.com/robots.txt` | 200 | 1 100 | 57.145.4.192 | да | — |
+| 5 | `https://www.linkedin.com/legal/user-agreement` | 200 | 181 513 | 172.64.146.215 | да | ok |
 | 6 | `https://telegram.org/` | 200 | 19 919 | 149.154.167.99 | да | ok |
 | 7 | `https://t.me/telegram` | 200 | 11 140 | 149.154.167.99 | да | ok |
+| 8 | `https://client.cardinaltrusted.com/` | 403 | 4 563 | 104.18.22.157 | да | — |
+| 9 | `https://acs.3ds.modirum.com/robots.txt` | 200 | 26 | 185.42.168.143 | да | ok |
+| 10 | `https://assets-wp.guitar-pro.eu/robots.txt` | 200 | 25 | 104.21.77.55 | да | ok |
 
-Адрес LinkedIn от прогона к прогону разный (`104.18.x` / `172.64.x` — anycast Cloudflare), в `vpn-dst`
-попадают оба. Размеры страниц тоже плавают — это нормально.
+Адреса Cloudflare-ресурсов от прогона к прогону разные (`104.18.x` / `172.64.x` / `104.21.x` /
+`172.67.x`) — в `vpn-dst` попадают все, что вернул DNS по этому имени. Размеры страниц тоже плавают,
+это нормально. У `client.cardinaltrusted.com` `403` — ожидаемый ответ: это API за Cloudflare, которая
+не пускает запрос без браузерной сессии; тест проверяет туннель, а не код.
 
-Итог: **7 из 7 PASSED**, код возврата `0`. Тогда же проверено: default-маршрут в таблице `vpn`
+Показательная деталь (наблюдалось в прогоне 2026-10-08): `:resolve` вернул `104.18.23.157`, а тест
+соединился с `104.18.22.157` — Cloudflare меняет порядок ответа, и соединение ушло бы напрямую, если бы
+адрес не подхватил проход по кэшу DNS. В списке `vpn-extra` лежат оба адреса.
+
+То же и у Guitar Pro: в прогоне выше тест попал на `104.21.77.55`, а в предыдущем — на `172.67.204.213`
+(оба адреса пары в `vpn-extra`), при этом `:resolve` в логе обновления вернул `104.21.77.55` для
+`player-assets` и `172.67.204.213` для остальных имён — поэтому пару нельзя «угадать» одним резолвом.
+
+**`vpn-host-sync` проверен отдельно** (не только через тесты): из боевых списков был вручную удалён
+`185.42.168.146` (acs3), после чего скрипт запущен одним REST-вызовом — он вернул адрес сам
+(`vpn-host-sync: vpn-extra + 185.42.168.146 (acs3.3ds.modirum.com)`, `1 address(es) added`), а
+следующий запуск с тем же содержимым кэша DNS промолчал (в логе ни строки) — то есть и добор, и
+проверка дублей работают. Когда все адреса на месте, скрипт не пишет ничего.
+
+Тот же опыт повторён для новой зоны: из `vpn-extra` и `vpn-dst` удалён `104.21.77.55`
+(`player-assets.guitar-pro.eu`), запуск `vpn-host-sync` вернул его
+(`vpn-host-sync: vpn-extra + 104.21.77.55 (player-assets.guitar-pro.eu)`, `1 address(es) added`),
+повторный запуск промолчал. Деталь, которую стоит помнить: удалять надо **сразу после** обновления,
+пока имя ещё лежит в кэше DNS — у Cloudflare-имён TTL 300 с, и после его истечения `vpn-host-sync`
+вернуть адрес уже не сможет (нужен полный резолв: `--update` или ночной прогон). Именно это и
+наблюдалось в первой попытке, сделанной через полчаса после обновления: скрипт корректно промолчал.
+
+Итог: **10 из 10 PASSED**, код возврата `0`. Тогда же проверено: default-маршрут в таблице `vpn`
 активен, на месте 1 правило mangle + 2 raw + 1 filter с тегом `vpn-tunnel:`, в main-таблице
-0 маршрутов через 192.168.88.186, временных файлов на роутере нет. Ночной автономный прогон
-планировщика подтверждён логом роутера: `2026-09-20 04:30:31 … vpn-dst = 171 entries … done`.
+0 маршрутов через 192.168.88.186, временных файлов на роутере нет, четыре скрипта
+(`vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`), планировщик
+(`start=04:30 interval=1d`) запускает обе стадии обновления, второй планировщик
+(`interval=5m`) — добор wildcard-имён, `vpn-dst = 180`, `vpn-extra = 8`.
+Ночной автономный прогон подтверждён логом роутера: `2026-10-08 04:30:31 … vpn-ips-update: done`.
 
