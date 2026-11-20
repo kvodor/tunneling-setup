@@ -3,3 +3,7 @@
 
 # Локальные артефакты запусков
 *.log
+
+# Собранный бинарь Go-версии (этап 1 плана переезда, см. PLAN.md)
+/mikrotik-routing
+/mikrotik-routing.exe

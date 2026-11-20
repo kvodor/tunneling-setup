@@ -10,17 +10,24 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 
 | Файл | Роль |
 |------|------|
-| `setup-mikrotik-routing.sh` | вся логика: RouterOS REST-транспорт, чтение `.env`, встроенные RouterOS-скрипты `vpn-setup`, `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync`, `vpn-cleanup` |
+| `cmd/mikrotik-routing/` | точка входа: режимы, `--dry-run`, справка, коды возврата |
+| `internal/config/` | чтение `.env` (CR-strip, значения по умолчанию), фиксированные имена объектов |
+| `internal/ros/` | REST-клиент: Basic auth, таймауты, `PUT`/`PATCH`/`POST /system/script/run`/`DELETE` |
+| `internal/rsc/` | RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`) и подстановка параметров `.env` |
+| `internal/report/` | отчёт `--verify`/`--update` (таблица, маршрут, правила, скрипты, списки, лог) |
+| `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
 | `.env` | секреты и параметры стенда (**не в git**), шаблон — `.env.example` |
-| `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над главным скриптом (`--update` / `--verify` / `--test`) |
+| `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над бинарём (`--update` / `--verify` / `--test`) |
 | `README.md` | полная документация: схема, команды, тесты, диагностика, история |
+| `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения (режимы, `vpn-setup`, две стадии обновления списков, `vpn-host-sync`, тесты, `cleanup`) |
 
 ## Обязательная проверка перед сдачей задачи
 
 ```bash
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash -n setup-mikrotik-routing.sh"          # синтаксис
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routing.sh --verify"     # состояние, ничего не меняет
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routing.sh --test"       # 10 curl-тестов, ожидается exit 0
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go vet ./... && go test ./..."                          # unit-тесты: без сети и без роутера
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go build -o mikrotik-routing ./cmd/mikrotik-routing"   # сборка
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --verify"                           # состояние, ничего не меняет
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"                             # 10 https-проверок, ожидается exit 0
 ```
 
 Ожидаемый результат:
@@ -44,30 +51,34 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routin
 
 1. **Секретов в коде и документации нет.** Доступы живут только в `.env`
    (`MT_HOST`/`MT_USER`/`MT_PASS`, `RPI_*`, `VPS_*`); значений по умолчанию для логина/пароля в
-   скрипте нет — при пустых `MT_USER`/`MT_PASS` режимы работы с роутером выходят с ошибкой
+   коде нет — при пустых `MT_USER`/`MT_PASS` режимы работы с роутером выходят с ошибкой
    `RouterOS credentials are not set` (код 2). В выводе пароль маскирован (`password ***`).
 2. **Идемпотентность.** Конфигурация на роутере ставится RouterOS-скриптом, который сначала снимает
    свои прошлые объекты: всё создаваемое помечается комментарием с тегом `vpn-tunnel:`, записи
    списков — `AUTO:<list>`. Ручные правила и записи не трогаются.
-3. **Не редактировать `.sh` во время выполнения** — bash читает файл по ходу, прогон падает
-   с `syntax error` в конце. Только после завершения процесса.
+3. **Тексты RouterOS-скриптов правятся только в `internal/rsc/*.rsc`** — это единственное место;
+   на роутере они перезаливаются при каждом `--setup`/`--update`, ручная правка там теряется.
 4. **Запуск и тесты — только с рабочей машины (192.168.88.28, WSL).** С роутера, RaspberryPi и VPS
    тесты бессмысленны: там своя маршрутизация.
-5. **bash — файлом, не строкой через PowerShell.** PowerShell съедает `$`, кавычки и `\r`
-   (`$'\r'` превращается в `'r'`). Вызывать только как
-   `wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routing.sh --verify"`,
-   а для сложных скриптов — писать файл и запускать файл.
+5. **Команды — через `wsl.exe -e bash -c "…"`, сложные — файлом.** PowerShell съедает `$` и
+   кавычки, поэтому многострочное/сложное писать в файл и запускать файл. Долгие прогоны
+   (`--setup`, `--update`) — в фоне с выводом в файл (`> /tmp/setup.out 2>&1`).
 6. **`--setup` и `--cleanup` меняют боевое состояние:** полный `--setup` очищает управляемые списки,
    `--cleanup` удаляет правила, списки, таблицу `vpn`, оба планировщика и RouterOS-скрипты. Не запускать
    их «просто так» — сначала спросить (восстановление: обычный `--setup` заново наполняет списки).
+   Перед боевым прогоном — `./mikrotik-routing --setup --dry-run`: план должен совпасть с приёмочным
+   (для `--setup` — 11 запросов, для `--update` — 6, для `--cleanup` — 7), и только тогда применять
+   (RB2011 плохо переносит два полных прогона подряд — роутер может перестать отвечать). Приёмочные
+   тесты сразу после `--setup` на загруженном роутере могут дать ложные `FAIL` — `--test` прогонять
+   отдельно, когда роутер успокоится.
 7. **Переносы строк новых файлов — LF, UTF-8 без BOM** (Windows-редактор легко пишет CRLF — проверять
-   `file <файл>`; `.env` скрипт читает с защитой от `\r`, а `.sh` — нет).
+   `file <файл>`; `.env` и `.rsc` читаются с защитой от `\r`, а `.sh`-обёртки — нет).
 8. **Параметры стенда меняются только в `.env`** — имена объектов (`vpn-setup`, `vpn-ips-update`,
    списки `vpn-*`, тег `vpn-tunnel:`) фиксированы в коде.
 
 ## Ключевые технические факты
 
-* **Транспорт** — RouterOS REST API (`curl -u "$MT_USER:$MT_PASS" "http://$MT_HOST/rest/..."`):
+* **Транспорт** — RouterOS REST API (`internal/ros`: Basic auth на `http://$MT_HOST/rest/...`):
   создание `PUT`, правка `PATCH`, запуск `POST /system/script/run`, удаление `DELETE`. ssh/sshpass не нужны.
 * **Ошибки RouterOS-скрипта через API возвращаются в теле HTTP-ответа**, а не в `/log` роутера.
   Скрипт печатает `RouterOS script '<name>' failed: {...}` — читать надо именно это.
@@ -113,11 +124,13 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routin
   имени, включая CNAME-цель `<хост>.cdn.cloudflare.net`.
 * `PATCH /system/script` может отдать кэшированный `source`, а первый `POST /system/script/run`
   после записи — `404`; у скрипта есть повторная попытка по имени (в выводе `first start failed, retry succeeded`).
-* Параметры из `.env` подставляются в тексты встроенных RouterOS-скриптов функцией `sync_params`
-  при каждом запуске — дублировать их в `.rsc` не нужно.
+* Параметры из `.env` подставляются в тексты встроенных RouterOS-скриптов при каждом запуске
+  (`internal/rsc`, эквивалент прежнего `sync_params`) — дублировать их в `.rsc` не нужно.
 * `--print-rsc` печатает готовые тексты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`
-  (роутер не затрагивается) — удобно для проверки правок `sync_params` без риска:
-  `ENV_FILE=<тестовый .env> ... --print-rsc`.
+  (роутер не затрагивается) — удобно для проверки правок без риска:
+  `ENV_FILE=<тестовый .env> ./mikrotik-routing --print-rsc`.
+* **Тексты RouterOS-скриптов живут в одном месте** — `internal/rsc/*.rsc`; они встраиваются в бинарь
+  при сборке, поэтому после правки нужна пересборка (`go build -o mikrotik-routing ./cmd/mikrotik-routing`).
 
 ## Частые задачи
 
@@ -137,7 +150,7 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && bash setup-mikrotik-routin
 
 ## Definition of Done
 
-1. `bash -n setup-mikrotik-routing.sh` — без ошибок; в новых файлах LF/UTF-8 без BOM.
+1. `go vet ./... && go test ./...` — зелёные; в новых файлах LF/UTF-8 без BOM.
 2. `--verify` — состояние совпадает с описанным в README.
 3. `--test` — 10 из 10 `PASS`, exit 0.
 4. README обновлён, секретов вне `.env` нет; отдельные файлы состояния (`current-state`-подобные)
