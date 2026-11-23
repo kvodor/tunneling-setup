@@ -9,10 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"miktunnel/internal/config"
 	"miktunnel/internal/modes"
 	"miktunnel/internal/report"
+	"miktunnel/internal/routing"
 )
 
 // Exit codes, same as the bash script.
@@ -30,9 +34,14 @@ func main() {
 // Branches are handled in the same order as in bash: help first, then the
 // unknown-option branch, then .env, then the credentials check.
 func run(args []string, stdout, stderr io.Writer) int {
-	dryRun, rest := splitDryRun(args)
+	dryRun, configPath, rest, err := splitArgs(args)
+	if err != nil {
+		report.Printer{W: stdout}.Err("%v", err)
+		usage(stdout)
+		return exitUsage
+	}
 
-	arg := "--setup" // bash: case "${1:---setup}"
+	arg := "--setup" // по умолчанию — полный цикл
 	if len(rest) > 0 {
 		arg = rest[0]
 	}
@@ -45,12 +54,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	p := report.Printer{W: stdout}
 
 	switch arg {
-	case "--setup", "--all", "--update", "--update-only", "--verify", "--test", "--cleanup", "--print-rsc":
+	case "--setup", "--all", "--update", "--update-only", "--verify", "--test",
+		"--cleanup", "--print-rsc", "--print-config":
 		// known modes - handled below
 	default:
 		p.Err("unknown option: %s", arg)
 		usage(stdout)
 		return exitUsage
+	}
+
+	// --print-config: только конфигурация, без .env и без обращения к роутеру
+	if arg == "--print-config" {
+		return printConfig(stdout, stderr, configPath)
 	}
 
 	path, err := config.ResolvePath()
@@ -150,18 +165,50 @@ func runAcceptance(out, stderr io.Writer, cfg config.Config) int {
 	return fails
 }
 
-// splitDryRun removes the --dry-run modifier. It can be combined with any mode:
-// "mikrotik-routing --setup --dry-run" and "mikrotik-routing --dry-run --setup"
-// mean the same. The flag is an addition to the bash CLI, which has no dry run.
-func splitDryRun(args []string) (dryRun bool, rest []string) {
-	for _, a := range args {
-		if a == "--dry-run" {
+// splitArgs pulls the modifiers out of the argument list: --dry-run (combines with
+// any mode) and --config PATH (the routing configuration file). The remaining
+// arguments are the mode. Both forms "--setup --dry-run" and "--dry-run --setup"
+// mean the same.
+func splitArgs(args []string) (dryRun bool, configPath string, rest []string, err error) {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--dry-run":
 			dryRun = true
-			continue
+		case a == "--config":
+			if i+1 >= len(args) {
+				return false, "", nil, errors.New("--config needs a file path")
+			}
+			configPath = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--config="):
+			configPath = strings.TrimPrefix(a, "--config=")
+		default:
+			rest = append(rest, a)
 		}
-		rest = append(rest, a)
 	}
-	return dryRun, rest
+	return dryRun, configPath, rest, nil
+}
+
+// printConfig prints the effective routing configuration as YAML. It needs no
+// credentials and never touches the router, so it is safe to run anywhere.
+func printConfig(stdout, stderr io.Writer, explicitPath string) int {
+	path, err := routing.ResolvePath(explicitPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
+		return exitFailed
+	}
+	cfg, err := routing.Load(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
+		return exitUsage
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
+		return exitFailed
+	}
+	fmt.Fprintf(stdout, "# %s\n%s", path, data)
+	return exitOK
 }
 
 // usage prints the help text: the modes, the credentials note and the build
@@ -178,24 +225,27 @@ const usageText = `Usage
   mikrotik-routing --test       # acceptance tests (https from this host)
   mikrotik-routing --cleanup    # remove everything this tool created
   mikrotik-routing --print-rsc  # print the embedded RouterOS scripts
+  mikrotik-routing --print-config # print the effective routing configuration
   mikrotik-routing --dry-run    # print the REST calls a mode would send
 
   --dry-run can be combined with any mode: --setup --dry-run, --update --dry-run,
   --cleanup --dry-run.
+  --config PATH selects another routing.yml (default: next to the binary, or
+  the CONFIG_FILE variable).
 
 Credentials
-  This file stores no secrets: the RouterOS login (MT_USER/MT_PASS) and the stand
-  parameters are read from .env next to the binary - copy .env.example to .env and
-  fill it in (there are no built-in login/password defaults, and without them the
-  modes that talk to the router exit with code 2). ENV_FILE=<path> selects another
-  file; values are also taken from the environment and the file overrides them.
-  The RPI_*/VPS_* entries of .env are reference only (not used here).
+  The routing itself is configured in routing.yml (no secrets there). The RouterOS
+  login (MT_USER/MT_PASS) is read from .env next to the binary - copy .env.example
+  to .env and fill it in; there are no built-in login/password defaults, and without
+  them the modes that talk to the router exit with code 2. ENV_FILE=<path> selects
+  another file; values are also taken from the environment and the file overrides
+  them. The RPI_*/VPS_* entries of .env are reference only (not used here).
 
 Notes
   * Build: Go 1.22+ (go build -o mikrotik-routing ./cmd/mikrotik-routing).
-    At runtime no curl and no python3 are needed.
+    Dependencies are vendored; at runtime no curl and no python3 are needed.
   * The RouterOS scripts live in internal/rsc/*.rsc, are embedded into the binary
-    and are pushed with the parameters of .env substituted.
+    and are pushed with the parameters of routing.yml and .env substituted.
   * Exit codes: 0 - ok, 1 - failed, 2 - credentials/usage, --test - number of
     failed checks.
 

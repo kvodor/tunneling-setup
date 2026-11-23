@@ -1,0 +1,79 @@
+# Конфигурация туннельной маршрутизации. Секретов здесь нет: логин/пароль RouterOS — в .env.
+# Поля описаны комментариями ниже; обзор — в README (раздел «Файлы проекта»).
+version: 1
+
+router:
+  host: 192.168.88.1          # RouterOS REST API (бывший MT_HOST)
+  table: vpn                  # routing table для туннельного трафика
+  dst_list: vpn-dst           # объединяющий список, его читают mangle/raw
+  stage_list: vpn-stage       # служебный список-стейджинг
+  lan_subnet: 192.168.88.0/24 # чей трафик заворачивается
+  tunnel_gw: 192.168.88.186   # шлюз туннеля (RaspberryPi)
+
+schedule:
+  refresh: "04:30:00"         # ежедневное обновление списков
+  wildcard_sync: 5m           # добор wildcard-имён из кэша DNS
+
+# Сервисы: имя → address-list на роутере + откуда брать адреса.
+services:
+  - name: youtube
+    list: vpn-youtube
+    sources:
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/15169/ipv4-aggregated.txt
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/36040/ipv4-aggregated.txt
+
+  - name: instagram
+    list: vpn-instagram
+    sources:
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/32934/ipv4-aggregated.txt
+
+  - name: telegram
+    list: vpn-telegram
+    sources:
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/62041/ipv4-aggregated.txt
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/59930/ipv4-aggregated.txt
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/44907/ipv4-aggregated.txt
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/211157/ipv4-aggregated.txt
+
+  - name: linkedin
+    list: vpn-linkedin
+    sources:
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/14413/ipv4-aggregated.txt
+    hosts:                    # резолвятся на роутере: Cloudflare-адресов нет в AS14413
+      - linkedin.com
+      - www.linkedin.com
+      - api.linkedin.com
+      - static.licdn.com
+      - media.licdn.com
+      - www.lnkd.in
+      - lnkd.in
+      - business.linkedin.com
+
+  - name: extra
+    list: vpn-extra
+    hosts:                    # нет ни в одном ASN-листе
+      - client.cardinaltrusted.com
+      - acs.3ds.modirum.com
+      - acs1.3ds.modirum.com
+      - acs2.3ds.modirum.com
+      - acs3.3ds.modirum.com
+      - player-assets.guitar-pro.eu
+      - assets-wp.guitar-pro.eu
+      - assets-ps.guitar-pro.eu
+      - msb-assets.guitar-pro.eu
+    wildcards:                # только из кэша DNS, по суффиксу зоны
+      - "*.3ds.modirum.com"
+      - "*.guitar-pro.eu"
+
+# Приёмочные проверки (--test): порядок сохраняется.
+tests:
+  - {name: youtube,      url: "https://www.youtube.com/",                           marker: youtube,      min_size: 20000}
+  - {name: googlevideo,  url: "https://redirector.googlevideo.com/report_mapping",                          min_size: 100}
+  - {name: instagram,    url: "https://www.instagram.com/",                         marker: instagram,    min_size: 20000}
+  - {name: cdninstagram, url: "https://static.cdninstagram.com/robots.txt",                                min_size: 100}
+  - {name: linkedin,     url: "https://www.linkedin.com/legal/user-agreement",      marker: linkedin,     min_size: 20000}
+  - {name: telegram,     url: "https://telegram.org/",                              marker: telegram,     min_size: 5000}
+  - {name: tme,          url: "https://t.me/telegram",                              marker: telegram,     min_size: 2000}
+  - {name: cardinal,     url: "https://client.cardinaltrusted.com/",                                      min_size: 100, codes: ["200", "403"]}
+  - {name: modirum,      url: "https://acs.3ds.modirum.com/robots.txt",             marker: "User-agent", min_size: 10}
+  - {name: guitarpro,    url: "https://assets-wp.guitar-pro.eu/robots.txt",         marker: "User-agent", min_size: 10}

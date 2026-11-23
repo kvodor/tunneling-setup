@@ -51,6 +51,52 @@ func TestUnknownOption(t *testing.T) {
 	}
 }
 
+// --print-config prints routing.yml as YAML and needs neither credentials nor the
+// network.
+func TestPrintConfig(t *testing.T) {
+	for _, key := range configEnvKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CONFIG_FILE", "")
+	t.Setenv("ENV_FILE", filepath.Join(t.TempDir(), "absent.env"))
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--print-config", "--config", filepath.Join("..", "..", "routing.yml")}, &out, &errBuf)
+	if code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, errBuf.String())
+	}
+	for _, want := range []string{"# ", "version: 1", "list: vpn-extra", "wildcards:"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output does not contain %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestConfigFlagNeedsValue(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"--print-config", "--config"}, &out, io.Discard); code != exitUsage {
+		t.Fatalf("exit code = %d, want %d", code, exitUsage)
+	}
+	if !strings.Contains(out.String(), "--config needs a file path") {
+		t.Errorf("usage error missing:\n%s", out.String())
+	}
+}
+
+func TestPrintConfigInvalid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routing.yml")
+	if err := os.WriteFile(path, []byte("version: 2\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--print-config", "--config", path}, &out, &errBuf); code != exitUsage {
+		t.Fatalf("exit code = %d, want %d (stdout %q)", code, exitUsage, out.String())
+	}
+	if !strings.Contains(errBuf.String(), "version:") {
+		t.Errorf("validation error missing: %q", errBuf.String())
+	}
+}
+
 func TestDispatch(t *testing.T) {
 	withCreds := writeEnvFile(t, envWithCreds)
 	withoutCreds := writeEnvFile(t, "MT_HOST=192.168.88.1\n")

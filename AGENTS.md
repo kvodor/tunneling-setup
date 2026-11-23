@@ -16,6 +16,9 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 | `internal/rsc/` | RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`) и подстановка параметров `.env` |
 | `internal/report/` | отчёт `--verify`/`--update` (таблица, маршрут, правила, скрипты, списки, лог) |
 | `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
+| `internal/routing/` | загрузка и валидация `routing.yml`, производные значения (списки, источники, хосты, wildcard) |
+| `routing.yml`, `routing.example.yml` | конфигурация маршрутизации (без секретов) и её шаблон |
+| `vendor/` | зависимости (`gopkg.in/yaml.v3`), зафиксированы для сборки без сети |
 | `.env` | секреты и параметры стенда (**не в git**), шаблон — `.env.example` |
 | `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над бинарём (`--update` / `--verify` / `--test`) |
 | `README.md` | полная документация: схема, команды, тесты, диагностика, история |
@@ -67,7 +70,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
    `--cleanup` удаляет правила, списки, таблицу `vpn`, оба планировщика и RouterOS-скрипты. Не запускать
    их «просто так» — сначала спросить (восстановление: обычный `--setup` заново наполняет списки).
    Перед боевым прогоном — `./mikrotik-routing --setup --dry-run`: план должен совпасть с приёмочным
-   (для `--setup` — 11 запросов, для `--update` — 6, для `--cleanup` — 7), и только тогда применять
+   (для `--setup` — 11 запросов, для `--update` — 6, для `--cleanup` — 6 или 7: зависит от того,
+   лежит ли уже `vpn-cleanup` на роутере), и только тогда применять
    (RB2011 плохо переносит два полных прогона подряд — роутер может перестать отвечать). Приёмочные
    тесты сразу после `--setup` на загруженном роутере могут дать ложные `FAIL` — `--test` прогонять
    отдельно, когда роутер успокоится.
