@@ -49,6 +49,29 @@ services:
       - lnkd.in
       - business.linkedin.com
 
+  - name: x
+    list: vpn-x
+    sources:                  # собственные диапазоны X/Twitter (syndication.*)
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/13414/ipv4-aggregated.txt
+      - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/35995/ipv4-aggregated.txt
+    hosts:                    # x.com и ассеты отдаются anycast Cloudflare/Fastly - в ASN-листах их нет
+      - x.com
+      - www.x.com
+      - api.x.com
+      - twitter.com
+      - www.twitter.com
+      - api.twitter.com
+      - t.co
+      - abs.twimg.com
+      - pbs.twimg.com
+      - video.twimg.com
+      - ton.twimg.com
+      - syndication.twimg.com
+      - cdn.syndication.twimg.com
+      - upload.twitter.com
+    wildcards:                # только из кэша DNS, по суффиксу зоны
+      - "*.x.com"
+
   - name: extra
     list: vpn-extra
     hosts:                    # нет ни в одном ASN-листе
@@ -77,3 +100,4 @@ tests:
   - {name: cardinal,     url: "https://client.cardinaltrusted.com/",                                      min_size: 100, codes: ["200", "403"]}
   - {name: modirum,      url: "https://acs.3ds.modirum.com/robots.txt",             marker: "User-agent", min_size: 10}
   - {name: guitarpro,    url: "https://assets-wp.guitar-pro.eu/robots.txt",         marker: "User-agent", min_size: 10}
+  - {name: x,            url: "https://x.com/robots.txt",                           marker: "User-agent", min_size: 10}
