@@ -32,7 +32,7 @@ func TestSetupOrderAndOutput(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Setup(&buf, testConfig(srv.URL)); err != nil {
+	if err := Setup(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Setup: %v\n%s", err, buf.String())
 	}
 
@@ -72,7 +72,7 @@ func TestSetupPingWarning(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Setup(&buf, testConfig(srv.URL)); err != nil {
+	if err := Setup(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 	if !strings.Contains(buf.String(), "tunnel gateway 192.168.88.186 does not answer ping (continuing)") {
@@ -88,7 +88,7 @@ func TestSetupWithoutPing(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Setup(&buf, testConfig(srv.URL)); err != nil {
+	if err := Setup(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 	if strings.Contains(buf.String(), "tunnel gateway") {
@@ -106,7 +106,7 @@ func TestSetupStopsWhenVpnSetupFails(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	err := Setup(&buf, testConfig(srv.URL))
+	err := Setup(&buf, testConfig(srv.URL), testRouting())
 	if !errors.Is(err, ErrFailed) {
 		t.Fatalf("Setup error = %v, want ErrFailed", err)
 	}
@@ -141,7 +141,7 @@ func TestSetupDryRunPlansOnly(t *testing.T) {
 	SetPlanner(&plan)
 	defer SetPlanner(nil)
 
-	if err := Setup(io.Discard, testConfig(srv.URL)); err != nil {
+	if err := Setup(io.Discard, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestSetupStopsWhenRESTIsDown(t *testing.T) {
 
 	cfg := testConfig(srv.URL)
 	var buf bytes.Buffer
-	err := Setup(&buf, cfg)
+	err := Setup(&buf, cfg, testRouting())
 	if !errors.Is(err, ErrFailed) {
 		t.Fatalf("Setup error = %v, want ErrFailed", err)
 	}

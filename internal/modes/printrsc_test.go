@@ -17,7 +17,7 @@ func standConfig() config.Config {
 
 func TestPrintRSCLayout(t *testing.T) {
 	var buf bytes.Buffer
-	if err := PrintRSC(&buf, standConfig()); err != nil {
+	if err := PrintRSC(&buf, standConfig(), testRouting()); err != nil {
 		t.Fatalf("PrintRSC: %v", err)
 	}
 	out := buf.String()

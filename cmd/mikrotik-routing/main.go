@@ -68,6 +68,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return printConfig(stdout, stderr, configPath)
 	}
 
+	// Routed resources (lists, sources, hosts, wildcards, acceptance checks)
+	// live only in routing.yml; every mode needs them.
+	routePath, err := routing.ResolvePath(configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
+		return exitFailed
+	}
+	routes, err := routing.Load(routePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
+		return exitFailed
+	}
+
 	path, err := config.ResolvePath()
 	if err != nil {
 		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
@@ -97,7 +110,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		out = stderr
 	}
 
-	code := runMode(arg, out, stderr, cfg)
+	code := runMode(arg, out, stderr, cfg, routes)
 	if dryRun {
 		fmt.Fprintf(stderr, "mikrotik-routing: dry run - %d request(s) planned, nothing was sent\n",
 			modes.PlannedRequests())
@@ -106,22 +119,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // runMode executes the selected mode (the second half of the bash case statement).
-func runMode(arg string, out, stderr io.Writer, cfg config.Config) int {
+func runMode(arg string, out, stderr io.Writer, cfg config.Config, routes *routing.Config) int {
 	switch arg {
 	case "--print-rsc":
-		if err := modes.PrintRSC(out, cfg); err != nil {
+		if err := modes.PrintRSC(out, cfg, routes); err != nil {
 			fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			return exitFailed
 		}
 		return exitOK
 	case "--verify":
-		if err := modes.Verify(out, cfg); err != nil {
+		if err := modes.Verify(out, cfg, routes); err != nil {
 			fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			return exitFailed
 		}
 		return exitOK
 	case "--update", "--update-only":
-		if err := modes.Update(out, cfg); err != nil {
+		if err := modes.Update(out, cfg, routes); err != nil {
 			if !errors.Is(err, modes.ErrFailed) {
 				fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			}
@@ -129,9 +142,9 @@ func runMode(arg string, out, stderr io.Writer, cfg config.Config) int {
 		}
 		return exitOK
 	case "--test":
-		return runAcceptance(out, stderr, cfg)
+		return runAcceptance(out, stderr, cfg, routes)
 	case "--cleanup":
-		if err := modes.Cleanup(out, cfg); err != nil {
+		if err := modes.Cleanup(out, cfg, routes); err != nil {
 			if !errors.Is(err, modes.ErrFailed) {
 				fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			}
@@ -139,7 +152,7 @@ func runMode(arg string, out, stderr io.Writer, cfg config.Config) int {
 		}
 		return exitOK
 	default: // --setup, --all
-		if err := modes.Setup(out, cfg); err != nil {
+		if err := modes.Setup(out, cfg, routes); err != nil {
 			if !errors.Is(err, modes.ErrFailed) {
 				fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			}
@@ -150,14 +163,14 @@ func runMode(arg string, out, stderr io.Writer, cfg config.Config) int {
 			fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 			return exitFailed
 		}
-		return runAcceptance(out, stderr, cfg)
+		return runAcceptance(out, stderr, cfg, routes)
 	}
 }
 
 // runAcceptance runs the acceptance checks. The bash script returns the number of
 // failed checks as its exit code, and so does this.
-func runAcceptance(out, stderr io.Writer, cfg config.Config) int {
-	fails, err := modes.Test(out, cfg)
+func runAcceptance(out, stderr io.Writer, cfg config.Config, routes *routing.Config) int {
+	fails, err := modes.Test(out, cfg, routes)
 	if err != nil {
 		fmt.Fprintf(stderr, "mikrotik-routing: %v\n", err)
 		return exitFailed
@@ -245,7 +258,9 @@ Notes
   * Build: Go 1.22+ (go build -o mikrotik-routing ./cmd/mikrotik-routing).
     Dependencies are vendored; at runtime no curl and no python3 are needed.
   * The RouterOS scripts live in internal/rsc/*.rsc, are embedded into the binary
-    and are pushed with the parameters of routing.yml and .env substituted.
+    and are pushed with the routed resources of routing.yml (lists, sources,
+    hostnames, wildcard zones, acceptance checks) and the parameters of .env
+    substituted. Add a resource to routing.yml - no rebuild is needed.
   * Exit codes: 0 - ok, 1 - failed, 2 - credentials/usage, --test - number of
     failed checks.
 

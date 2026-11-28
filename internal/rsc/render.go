@@ -1,11 +1,13 @@
 // Package rsc carries the RouterOS scripts that the binary pushes to the router.
 //
-// The texts are embedded verbatim from internal/rsc/*.rsc and differ from the
-// originals only by the parameter substitution applied on every push: LAN/GW/TBL/
-// DST/STAGE, the list names, the routing table in routing-table="..." /
-// name="...", start-time and interval. Everything else - including the comments
-// that document RouterOS quirks - stays as it is: those workarounds are what makes
-// the scripts work on the router.
+// The texts are embedded verbatim from internal/rsc/*.rsc. They hold no routed
+// resources: the address lists, sources, hostnames and wildcard zones are
+// placeholders ({{LISTS}}, {{SRCS}}, {{HOSTS}}, {{WILD}}, {{APPLY_LISTS}},
+// {{CLEANUP_LISTS}}) that are filled from routing.yml on every push. The .env
+// parameters (LAN/GW/TBL/DST/STAGE, scheduler times) are substituted in the same
+// pass. Everything else - including the comments that document RouterOS quirks -
+// stays as it is: those workarounds are what makes the scripts work on the
+// router.
 package rsc
 
 import (
@@ -15,6 +17,7 @@ import (
 	"strings"
 
 	"miktunnel/internal/config"
+	"miktunnel/internal/routing"
 )
 
 // Names lists the embedded scripts in the order they are pushed by --setup.
@@ -23,36 +26,88 @@ var Names = []string{"vpn-setup", "vpn-ips-update", "vpn-ips-apply", "vpn-host-s
 //go:embed vpn-setup.rsc vpn-ips-update.rsc vpn-ips-apply.rsc vpn-host-sync.rsc vpn-cleanup.rsc
 var files embed.FS
 
-// The patterns mirror the sed -e expressions of sync_params in the bash script.
+// The patterns mirror the sed -e expressions of sync_params in the bash script;
+// rePlaceholder finds a template marker that the substitution below missed.
 var (
-	reLocalLAN   = regexp.MustCompile(`^(:local LAN[[:space:]]*)".*"`)
-	reLocalGW    = regexp.MustCompile(`^(:local GW[[:space:]]*)".*"`)
-	reLocalTBL   = regexp.MustCompile(`^(:local TBL[[:space:]]*)".*"`)
-	reLocalDST   = regexp.MustCompile(`^(:local DST[[:space:]]*)".*"`)
-	reLocalSTAGE = regexp.MustCompile(`^(:local STAGE[[:space:]]*)".*"`)
-	reStartTime  = regexp.MustCompile(`start-time=[0-9][0-9:]*`)
+	reLocalLAN    = regexp.MustCompile(`^(:local LAN[[:space:]]*)".*"`)
+	reLocalGW     = regexp.MustCompile(`^(:local GW[[:space:]]*)".*"`)
+	reLocalTBL    = regexp.MustCompile(`^(:local TBL[[:space:]]*)".*"`)
+	reLocalDST    = regexp.MustCompile(`^(:local DST[[:space:]]*)".*"`)
+	reLocalSTAGE  = regexp.MustCompile(`^(:local STAGE[[:space:]]*)".*"`)
+	reStartTime   = regexp.MustCompile(`start-time=[0-9][0-9:]*`)
+	rePlaceholder = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
 )
 
-// Render returns the given script with the parameters of cfg substituted and CR
-// stripped (bash: sync_params, then "tr -d '\r'" before printing or pushing).
-// The result keeps the trailing newline of the source text.
-func Render(name string, cfg config.Config) (string, error) {
+// Render returns the given script with the routed resources from routing.yml and
+// the stand parameters of cfg substituted, and CR stripped (bash: sync_params,
+// then "tr -d '\r'" before printing or pushing). The result keeps the trailing
+// newline of the source text.
+//
+// routes must not be nil: a script pushed without resources would silently clear
+// the router state, so a missing configuration is an error.
+func Render(name string, cfg config.Config, routes *routing.Config) (string, error) {
 	raw, err := files.ReadFile(name + ".rsc")
 	if err != nil {
 		return "", fmt.Errorf("unknown RouterOS script %q: %w", name, err)
 	}
-	return render(string(raw), cfg), nil
+	if routes == nil {
+		return "", fmt.Errorf("%s: routing configuration is required", name)
+	}
+	text := render(string(raw), cfg, routes)
+	if left := rePlaceholder.FindString(text); left != "" {
+		return "", fmt.Errorf("%s: template placeholder %s was not substituted", name, left)
+	}
+	return text, nil
 }
 
-// render applies the substitutions to a whole text, line by line - exactly how
-// sed processes one -e expression after another on every line.
-func render(text string, cfg config.Config) string {
+// render applies the parameter substitutions to the template first and fills the
+// resource placeholders afterwards: the arrays come from routing.yml verbatim and
+// must not be rewritten by the .env replacement pass.
+func render(text string, cfg config.Config, routes *routing.Config) string {
 	text = strings.ReplaceAll(text, "\r", "")
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		lines[i] = renderLine(line, cfg)
 	}
-	return strings.Join(lines, "\n")
+	text = strings.Join(lines, "\n")
+	if routes != nil {
+		text = strings.ReplaceAll(text, "{{LISTS}}", listLiteral(managedLists(cfg, routes)))
+		text = strings.ReplaceAll(text, "{{SRCS}}", listLiteral(routes.Sources()))
+		text = strings.ReplaceAll(text, "{{HOSTS}}", listLiteral(routes.Hosts()))
+		text = strings.ReplaceAll(text, "{{WILD}}", listLiteral(routes.Wildcards()))
+		text = strings.ReplaceAll(text, "{{APPLY_LISTS}}", listLiteral(routes.ServiceLists()))
+		text = strings.ReplaceAll(text, "{{CLEANUP_LISTS}}", listLiteral(cleanupLists(cfg, routes)))
+	}
+	return text
+}
+
+// managedLists returns every list vpn-setup clears: the service lists from
+// routing.yml plus the union and staging lists of the stand (.env).
+func managedLists(cfg config.Config, routes *routing.Config) []string {
+	return append(routes.ServiceLists(), cfg.DstList, cfg.StageList)
+}
+
+// cleanupLists is managedLists plus the legacy names of the earlier attempts.
+func cleanupLists(cfg config.Config, routes *routing.Config) []string {
+	return append(managedLists(cfg, routes), routing.LegacyLists...)
+}
+
+// listLiteral renders a RouterOS array literal: {"a";"b";"c"}. The values are
+// validated by routing.Config.Validate (no quotes or backslashes in sources,
+// hostnames, wildcards and list names); escaping here is only a safety net.
+func listLiteral(items []string) string {
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = quote(item)
+	}
+	return "{" + strings.Join(quoted, ";") + "}"
+}
+
+// quote renders a RouterOS string literal.
+func quote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
 }
 
 // renderLine applies the eleven sync_params substitutions in the order of the

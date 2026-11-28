@@ -1,7 +1,7 @@
 # vpn-host-sync - add wildcard hostnames from the DNS cache to the live lists.
 # Managed by mikrotik-routing - do not edit on the router.
 #
-# Why this exists: a wildcard entry such as "*.3ds.modirum.com" cannot be
+# Why this exists: a wildcard entry such as "*.example.com" cannot be
 # resolved, and a router cannot enumerate a wildcard. The only place where a
 # name of such a zone shows up is the router's DNS cache, and it lands there
 # when a client of this LAN asks for it - so that is where the name is found.
@@ -9,13 +9,14 @@
 # The daily refresh (vpn-ips-update + vpn-ips-apply) reads the cache as well,
 # but it runs at 04:30 only: a name used earlier in the day would keep leaving
 # the LAN untunnelled until then. This script is scheduled every few minutes
-# (SYNC_INTERVAL in .env) so a new ACS/3DS name takes effect almost at once.
-# It only ever ADDS - pruning stale addresses is left to the daily refresh,
-# which rebuilds the lists from scratch.
+# (SYNC_INTERVAL in .env) so a new name of a wildcard zone takes effect almost
+# at once. It only ever ADDS - pruning stale addresses is left to the daily
+# refresh, which rebuilds the lists from scratch.
 #
 # Entries carry the usual "AUTO:<list>" comment, so an address added by hand is
 # never touched and the daily rebuild still recognises the entries as its own.
-:local WILD {"vpn-extra|*.3ds.modirum.com";"vpn-extra|*.guitar-pro.eu"}
+# The WILD list is filled from routing.yml (services[].wildcards).
+:local WILD {{WILD}}
 :local DST  "vpn-dst"
 
 :local added 0

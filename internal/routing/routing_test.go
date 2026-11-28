@@ -26,25 +26,25 @@ func TestLoadDefault(t *testing.T) {
 	if cfg.Version != Version {
 		t.Errorf("Version = %d, want %d", cfg.Version, Version)
 	}
-	if got, want := len(cfg.Services), 5; got != want {
+	if got, want := len(cfg.Services), 6; got != want {
 		t.Fatalf("%d services, want %d", got, want)
 	}
 
-	wantLists := []string{"vpn-youtube", "vpn-instagram", "vpn-telegram", "vpn-linkedin", "vpn-extra", "vpn-dst", "vpn-stage"}
+	wantLists := []string{"vpn-youtube", "vpn-instagram", "vpn-telegram", "vpn-linkedin", "vpn-x", "vpn-extra", "vpn-dst", "vpn-stage"}
 	if got := cfg.Lists(); !reflect.DeepEqual(got, wantLists) {
 		t.Errorf("Lists() = %v, want %v", got, wantLists)
 	}
 
-	if got, want := len(cfg.Sources()), 8; got != want {
+	if got, want := len(cfg.Sources()), 10; got != want {
 		t.Errorf("%d sources, want %d", got, want)
 	}
 	if got := cfg.Sources()[0]; got != "vpn-youtube|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/15169/ipv4-aggregated.txt" {
 		t.Errorf("first source = %q", got)
 	}
 
-	// 17 hostnames + 2 wildcards
+	// 31 hostnames + 3 wildcards
 	hosts := cfg.Hosts()
-	if got, want := len(hosts), 19; got != want {
+	if got, want := len(hosts), 34; got != want {
 		t.Fatalf("%d hosts, want %d: %v", got, want, hosts)
 	}
 	if hosts[0] != "vpn-linkedin|linkedin.com" {
@@ -54,7 +54,7 @@ func TestLoadDefault(t *testing.T) {
 		t.Errorf("last host = %q", hosts[len(hosts)-1])
 	}
 
-	wantWild := []string{"vpn-extra|*.3ds.modirum.com", "vpn-extra|*.guitar-pro.eu"}
+	wantWild := []string{"vpn-x|*.x.com", "vpn-extra|*.3ds.modirum.com", "vpn-extra|*.guitar-pro.eu"}
 	if got := cfg.Wildcards(); !reflect.DeepEqual(got, wantWild) {
 		t.Errorf("Wildcards() = %v, want %v", got, wantWild)
 	}
@@ -63,7 +63,7 @@ func TestLoadDefault(t *testing.T) {
 		t.Errorf("%d cleanup lists, want %d", got, want)
 	}
 
-	if got, want := len(cfg.Tests), 10; got != want {
+	if got, want := len(cfg.Tests), 11; got != want {
 		t.Fatalf("%d tests, want %d", got, want)
 	}
 	if got := cfg.Tests[7].AcceptedCodes(); !reflect.DeepEqual(got, []string{"200", "403"}) {

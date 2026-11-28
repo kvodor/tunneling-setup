@@ -121,15 +121,11 @@ func (p Printer) Objects(src DataSource, cfg config.Config) error {
 	return nil
 }
 
-// Lists prints the sizes of the managed and the legacy address lists (bash:
-// show_lists). The names are hard-coded exactly like in bash, which does not use
-// DST_LIST/STAGE_LIST here either.
-func (p Printer) Lists(src DataSource) error {
+// Lists prints the sizes of the address lists the caller names: the managed
+// lists come from routing.yml, the legacy names from routing.LegacyLists.
+func (p Printer) Lists(src DataSource, names []string) error {
 	p.Hdr("Address lists")
-	for _, name := range []string{
-		"vpn-dst", "vpn-youtube", "vpn-instagram", "vpn-telegram", "vpn-linkedin",
-		"vpn-extra", "vpn-stage", "toVPN", "toVPN-Telegram", "vpn-test-list",
-	} {
+	for _, name := range names {
 		n, err := src.Count("/ip/firewall/address-list?list=" + name)
 		if err != nil {
 			return err

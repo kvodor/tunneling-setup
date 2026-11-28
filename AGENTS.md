@@ -13,14 +13,17 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 | `cmd/mikrotik-routing/` | точка входа: режимы, `--dry-run`, справка, коды возврата |
 | `internal/config/` | чтение `.env` (CR-strip, значения по умолчанию), фиксированные имена объектов |
 | `internal/ros/` | REST-клиент: Basic auth, таймауты, `PUT`/`PATCH`/`POST /system/script/run`/`DELETE` |
-| `internal/rsc/` | RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`) и подстановка параметров `.env` |
+| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры `.env` — при заливке |
 | `internal/report/` | отчёт `--verify`/`--update` (таблица, маршрут, правила, скрипты, списки, лог) |
 | `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
+| `internal/modes/ping_unix.go`, `ping_windows.go` | платформенные флаги `ping`: POSIX `-c/-W`, Windows `-n/-w` |
+| `internal/report/console_windows.go` | включает ANSI VT в legacy-консоли Windows |
 | `internal/routing/` | загрузка и валидация `routing.yml`, производные значения (списки, источники, хосты, wildcard) |
 | `routing.yml`, `routing.example.yml` | конфигурация маршрутизации (без секретов) и её шаблон |
 | `vendor/` | зависимости (`gopkg.in/yaml.v3`), зафиксированы для сборки без сети |
 | `.env` | секреты и параметры стенда (**не в git**), шаблон — `.env.example` |
 | `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над бинарём (`--update` / `--verify` / `--test`) |
+| `build-windows.ps1` | сборка нативного Windows-бинаря `mikrotik-routing.exe` |
 | `README.md` | полная документация: схема, команды, тесты, диагностика, история |
 | `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения (режимы, `vpn-setup`, две стадии обновления списков, `vpn-host-sync`, тесты, `cleanup`) |
 
@@ -28,26 +31,29 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 
 ```bash
 wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go vet ./... && go test ./..."                          # unit-тесты: без сети и без роутера
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go build -o mikrotik-routing ./cmd/mikrotik-routing"   # сборка
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go build -o mikrotik-routing ./cmd/mikrotik-routing"   # сборка (Linux/WSL)
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && GOOS=windows GOARCH=amd64 go build -o /tmp/mikrotik-routing.exe ./cmd/mikrotik-routing"  # Windows-сборка
 wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --verify"                           # состояние, ничего не меняет
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"                             # 10 https-проверок, ожидается exit 0
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"                             # 11 https-проверок, ожидается exit 0
 ```
 
 Ожидаемый результат:
 
 * `--verify`: строка `env file: ...`, таблица `vpn` с `fib`, default `0.0.0.0/0 via 192.168.88.186
   active=true`, 1 mangle + 2 raw + 1 filter с тегом `vpn-tunnel:`, 0 маршрутов через 192.168.88.186
-  в main, `vpn-dst` ~180 записей (`vpn-extra` 8 — два anycast-адреса `client.cardinaltrusted.com`,
+  в main, `vpn-dst` ~208 записей (`vpn-x` 28 — 14 префиксов AS13414/AS35995 и 14 адресов
+  Cloudflare/Fastly; `vpn-extra` 8 — два anycast-адреса `client.cardinaltrusted.com`,
   четыре ACS-адреса Modirum и два anycast-адреса CDN Guitar Pro), четыре скрипта `vpn-setup` /
   `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`, два планировщика: `vpn-ips-update` (запускает обе
   стадии обновления, `start=04:30:00 interval=1d`) и `vpn-host-sync` (`interval=5m`, добор wildcard-имён),
   на роутере нет файлов `vpn-*`.
-* `--test`: 10 из 10 `PASS` (для `client.cardinaltrusted.com` ожидаемый код `403` — так Cloudflare
+* `--test`: 11 из 11 `PASS` (для `client.cardinaltrusted.com` ожидаемый код `403` — так Cloudflare
   отвечает на простой GET; для `acs.3ds.modirum.com` тест идёт на `/robots.txt` и ожидает `200`,
   потому что «корень» ACS сбрасывает простой GET в `000`; для Guitar Pro — тоже `/robots.txt`
   (`assets-wp.guitar-pro.eu`), потому что корень CDN отдаёт `404`; у LinkedIn тест идёт на
   `/legal/user-agreement`, потому что корень `www.linkedin.com` отдаёт curl'у Cloudflare-challenge
-  `403`/`Just a moment...`); remote IP каждого ответа обязан
+  `403`/`Just a moment...`; у X — на `x.com/robots.txt`, потому что прямой доступ к `x.com` с этого
+  хоста не проходит вообще (`000`), а через туннель отдаётся `200`); remote IP каждого ответа обязан
   попадать в `vpn-dst` — это и есть доказательство, что трафик идёт через туннель, а не напрямую.
 
 ## Жёсткие правила
@@ -59,13 +65,19 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 2. **Идемпотентность.** Конфигурация на роутере ставится RouterOS-скриптом, который сначала снимает
    свои прошлые объекты: всё создаваемое помечается комментарием с тегом `vpn-tunnel:`, записи
    списков — `AUTO:<list>`. Ручные правила и записи не трогаются.
-3. **Тексты RouterOS-скриптов правятся только в `internal/rsc/*.rsc`** — это единственное место;
-   на роутере они перезаливаются при каждом `--setup`/`--update`, ручная правка там теряется.
+3. **Маршрутизируемые ресурсы — только в `routing.yml`.** Списки, источники, домены, wildcard-зоны
+   и приёмочные проверки берутся оттуда при каждом запуске; в `internal/rsc/*.rsc` на их месте
+   стоят подстановки (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`, ...). Логика скриптов
+   правится только в `.rsc`; добавление ресурса — правка `routing.yml` + `--setup`/`--update`,
+   пересборка не нужна. На роутере скрипты перезаливаются при каждом `--setup`/`--update`, ручная
+   правка там теряется.
 4. **Запуск и тесты — только с рабочей машины (192.168.88.28, WSL).** С роутера, RaspberryPi и VPS
    тесты бессмысленны: там своя маршрутизация.
 5. **Команды — через `wsl.exe -e bash -c "…"`, сложные — файлом.** PowerShell съедает `$` и
    кавычки, поэтому многострочное/сложное писать в файл и запускать файл. Долгие прогоны
-   (`--setup`, `--update`) — в фоне с выводом в файл (`> /tmp/setup.out 2>&1`).
+   (`--setup`, `--update`) — в фоне с выводом в файл (`> /tmp/setup.out 2>&1`). Windows-бинарь
+   собирается нативно (`build-windows.ps1` или `go build -o mikrotik-routing.exe …`) и запускается
+   из PowerShell; флаги `ping` и ANSI-цвета для Windows учтены в коде.
 6. **`--setup` и `--cleanup` меняют боевое состояние:** полный `--setup` очищает управляемые списки,
    `--cleanup` удаляет правила, списки, таблицу `vpn`, оба планировщика и RouterOS-скрипты. Не запускать
    их «просто так» — сначала спросить (восстановление: обычный `--setup` заново наполняет списки).
@@ -77,13 +89,17 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
    отдельно, когда роутер успокоится.
 7. **Переносы строк новых файлов — LF, UTF-8 без BOM** (Windows-редактор легко пишет CRLF — проверять
    `file <файл>`; `.env` и `.rsc` читаются с защитой от `\r`, а `.sh`-обёртки — нет).
-8. **Параметры стенда меняются только в `.env`** — имена объектов (`vpn-setup`, `vpn-ips-update`,
-   списки `vpn-*`, тег `vpn-tunnel:`) фиксированы в коде.
+8. **Параметры стенда меняются только в `.env`**, маршрутизируемые ресурсы — только в `routing.yml`.
+   Имена скриптов (`vpn-setup`, `vpn-ips-update`, ...) и тег `vpn-tunnel:` фиксированы в коде;
+   имена списков задаются в `routing.yml`.
 
 ## Ключевые технические факты
 
 * **Транспорт** — RouterOS REST API (`internal/ros`: Basic auth на `http://$MT_HOST/rest/...`):
   создание `PUT`, правка `PATCH`, запуск `POST /system/script/run`, удаление `DELETE`. ssh/sshpass не нужны.
+* **Кроссплатформенность:** ping вызывается с POSIX-флагами (`-c1 -W2`) на Unix и с Windows-флагами
+  (`-n 1 -w 2000`) на Windows (`internal/modes/ping_*.go`); ANSI-цвета в legacy-консоли Windows
+  включаются в `internal/report/console_windows.go`. Бинарь, `.env` и `routing.yml` лежат рядом.
 * **Ошибки RouterOS-скрипта через API возвращаются в теле HTTP-ответа**, а не в `/log` роутера.
   Скрипт печатает `RouterOS script '<name>' failed: {...}` — читать надо именно это.
 * В RouterOS 7.23 у `/routing rule` **нет** `dst-address-list`, поэтому схема: mangle `mark-routing`
@@ -94,13 +110,16 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   в обе стороны + `filter accept connection-state=established,related,untracked`; fasttrack к
   notrack-трафику не применяется.
 * Обновление списков идёт **через staging-список** `vpn-stage`: упавшая загрузка не обнуляет рабочие списки.
-* LinkedIn и `client.cardinaltrusted.com` отдаются через Cloudflare-anycast (104.18.x / 172.64.x),
-  этих адресов нет ни в одном ASN-листе, поэтому имена дополнительно резолвятся на роутере
-  (`:local HOSTS`, формат `"<список>|<имя>"`; `:resolve` — 3 попытки с паузой 2 с).
-* **Wildcard-записи `"<список>|*.<зона>"`** (сейчас `vpn-extra|*.3ds.modirum.com` и
-  `vpn-extra|*.guitar-pro.eu`): `:resolve` на таком шаблоне всегда падает, поэтому такие записи
-  пропускаются в цикле резолва и набираются только из кэша DNS по **суффиксу** (`.3ds.modirum.com`,
-  сравнение хвоста через `:pick` — `ends-with` в RouterOS нет).
+* LinkedIn, `client.cardinaltrusted.com` и X (`x.com`, `api.x.com`, `twitter.com`, `t.co`) отдаются
+  через Cloudflare/Fastly anycast (104.18.x / 172.64.x, 172.66.x / 162.159.x, 146.75.x), этих
+  адресов нет ни в одном ASN-листе, поэтому имена дополнительно резолвятся на роутере
+  (`hosts` в `routing.yml` → `:local HOSTS`, формат `"<список>|<имя>"`; `:resolve` — 3 попытки с паузой 2 с). У X ассеты
+  (`abs/pbs/video/ton.twimg.com`) живут в `vpn-x`, а собственные диапазоны X добавлены списками
+  AS13414/AS35995 (`syndication.twimg.com`).
+* **Wildcard-записи `"<список>|*.<зона>"`** (сейчас `vpn-extra|*.3ds.modirum.com`,
+  `vpn-extra|*.guitar-pro.eu` и `vpn-x|*.x.com`): `:resolve` на таком шаблоне всегда падает, поэтому
+  такие записи пропускаются в цикле резолва и набираются только из кэша DNS по **суффиксу**
+  (`.3ds.modirum.com`, сравнение хвоста через `:pick` — `ends-with` в RouterOS нет).
 * **Зоны за Cloudflare без wildcard в DNS** (`3ds.modirum.com`, `guitar-pro.eu`): реальные имена
   находятся по Certificate Transparency (certspotter `?expand=dns_names`) и проверяются DoH-запросами,
   а не угадываются. У `guitar-pro.eu` все имена (`player-assets*`, `assets-wp`, `assets-ps`,
@@ -108,8 +127,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   продакшн-имён в `HOSTS` — остальные покрываются теми же адресами.
   Следствия: (а) пока клиент LAN не спросил имя зоны, адресов у записи нет; (б) если запись имени уже
   вытеснена из кэша (у Cloudflare TTL 300 с), удалённый адрес вернёт только полный резолв (`--update` /
-  ночной прогон), а не `vpn-host-sync`; (в) новую wildcard-запись
-  надо дублировать в `:local WILD` в `vpn-host-sync.rsc`, иначе её подхватит только ночное обновление.
+  ночной прогон), а не `vpn-host-sync`; (в) wildcard-зоны из `routing.yml` автоматически попадают
+  в оба скрипта (`HOSTS` и `WILD`) — дублировать их в коде не нужно.
 * **`vpn-host-sync`** (`interval=5m`, `SYNC_INTERVAL` в `.env`) — лёгкий добор wildcard-имён из кэша DNS
   между ночными обновлениями: только `add`, без чистки; если добавлять нечего — молчит. Чистка
   устаревших адресов остаётся за `vpn-ips-apply`, который пересобирает списки целиком.
@@ -128,23 +147,21 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   имени, включая CNAME-цель `<хост>.cdn.cloudflare.net`.
 * `PATCH /system/script` может отдать кэшированный `source`, а первый `POST /system/script/run`
   после записи — `404`; у скрипта есть повторная попытка по имени (в выводе `first start failed, retry succeeded`).
-* Параметры из `.env` подставляются в тексты встроенных RouterOS-скриптов при каждом запуске
-  (`internal/rsc`, эквивалент прежнего `sync_params`) — дублировать их в `.rsc` не нужно.
+* Параметры из `.env` и маршрутизируемые ресурсы из `routing.yml` подставляются в шаблоны
+  `internal/rsc` при каждом запуске — дублировать их в `.rsc` не нужно.
 * `--print-rsc` печатает готовые тексты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`
   (роутер не затрагивается) — удобно для проверки правок без риска:
   `ENV_FILE=<тестовый .env> ./mikrotik-routing --print-rsc`.
-* **Тексты RouterOS-скриптов живут в одном месте** — `internal/rsc/*.rsc`; они встраиваются в бинарь
-  при сборке, поэтому после правки нужна пересборка (`go build -o mikrotik-routing ./cmd/mikrotik-routing`).
+* **Логика RouterOS-скриптов живёт в одном месте** — `internal/rsc/*.rsc` (шаблоны встраиваются в
+  бинарь; правка логики требует пересборки). Ресурсы в шаблонах не хранятся: добавление хоста или
+  списка пересборки не требует.
 
 ## Частые задачи
 
-* **Новый сервис / источник IP-листов:** править встроенный `vpn-ips-update` (`:local SRCS`), при новом
-  списке — `:local LISTS` в `vpn-setup` и цикл разбора; для доменов — `:local HOSTS` (пара
-  `"<список>|<имя>"`; сейчас в `vpn-extra` живут `client.cardinaltrusted.com`,
-  `acs[1-3].3ds.modirum.com` и `player-assets` / `assets-wp` / `assets-ps` / `msb-assets`
-  `.guitar-pro.eu`),
-  для целой зоны — wildcard-пара `"<список>|*.<зона>"` **плюс** та же пара в `:local WILD` в
-  `vpn-host-sync` (пошагово в README, раздел «Как добавить ресурс или свой IP»).
+* **Новый сервис / источник IP-листов / домен:** править только `routing.yml` — добавить сервис
+  (`list`, `sources`, `hosts`, `wildcards`) и, если нужно, проверку в `tests`; затем
+  `--print-config` → `--print-rsc` → `--setup`/`--update`. Код и `.rsc` не трогаются, пересборка не
+  нужна (пошагово в README, раздел «Как добавить ресурс или свой IP»).
 * **Сменить время обновления:** `SCHED_TIME` в `.env` → полный `--setup`.
 * **Сменить частоту добора wildcard-имён:** `SYNC_INTERVAL` в `.env` (по умолчанию `5m`) → `--setup`.
 * **Постоянный собственный IP:** отдельный список + свои mangle/raw-правила (рецепт в README) — тогда
@@ -154,8 +171,9 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 
 ## Definition of Done
 
-1. `go vet ./... && go test ./...` — зелёные; в новых файлах LF/UTF-8 без BOM.
+1. `go vet ./... && go test ./...` — зелёные; `GOOS=windows GOARCH=amd64 go build` — собирается;
+   в новых файлах LF/UTF-8 без BOM.
 2. `--verify` — состояние совпадает с описанным в README.
-3. `--test` — 10 из 10 `PASS`, exit 0.
+3. `--test` — 11 из 11 `PASS`, exit 0.
 4. README обновлён, секретов вне `.env` нет; отдельные файлы состояния (`current-state`-подобные)
    не заводить — состояние и история живут в README.

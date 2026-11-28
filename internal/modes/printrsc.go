@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"miktunnel/internal/config"
+	"miktunnel/internal/routing"
 	"miktunnel/internal/rsc"
 )
 
@@ -14,9 +15,9 @@ import (
 // can be diffed between runs.
 //
 // No credentials and no network are needed: the texts come from the binary itself.
-func PrintRSC(w io.Writer, cfg config.Config) error {
+func PrintRSC(w io.Writer, cfg config.Config, routes *routing.Config) error {
 	for i, name := range rsc.Names {
-		text, err := rsc.Render(name, cfg)
+		text, err := rsc.Render(name, cfg, routes)
 		if err != nil {
 			return err
 		}

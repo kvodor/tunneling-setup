@@ -1,8 +1,8 @@
 # Поток выполнения `mikrotik-routing`
 
-Схемы собраны по коду утилиты: Go-часть (`cmd/` + `internal/`: разбор `.env`, REST-транспорт,
-режимы) и встроенные RouterOS-скрипты (`internal/rsc/*.rsc`), которые бинарь заливает на роутер
-и запускает.
+Схемы собраны по коду утилиты: Go-часть (`cmd/` + `internal/`: разбор `.env` и `routing.yml`,
+REST-транспорт, режимы) и встроенные шаблоны RouterOS-скриптов (`internal/rsc/*.rsc`), в которые при
+заливке подставляются ресурсы из `routing.yml` и параметры `.env`.
 
 * Источник истины по поведению, параметрам и диагностике — [README.md](README.md); этот файл только
   визуализирует поток. При правке кода или текстов `.rsc` схемы обновляются **вручную**.
@@ -174,7 +174,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     A(["vpn-setup на роутере"]) --> S1["1. легаси-маршруты: remove /ip route,<br/>где gateway = GW и routing-table = main"]
-    S1 --> S2["2. очистка управляемых списков:<br/>vpn-youtube, vpn-instagram, vpn-telegram,<br/>vpn-linkedin, vpn-extra, vpn-dst, vpn-stage"]
+    S1 --> S2["2. очистка управляемых списков:<br/>LISTS из routing.yml (list всех сервисов<br/>+ vpn-dst + vpn-stage)"]
     S2 --> S3["2b. легаси: списки toVPN, toVPN-Telegram, vpn-test-list,<br/>scheduler и script update-vpn-ips, файлы update-vpn-ips"]
     S3 --> S4["3. снять свои правила: mangle, raw, filter<br/>с комментарием vpn-tunnel:<br/>плюс правила по dst-address-list=vpn-test-list"]
     S4 --> S5["4. таблица маршрутизации: убрать маршруты из TBL,<br/>удалить TBL и создать заново add name=TBL fib<br/>при ошибке — add name=TBL без флага,<br/>занятую таблицу оставить с c_warn"]
@@ -208,7 +208,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     A(["vpn-ips-update: стадия 1"]) --> B["vpn-stage очищается полностью"]
-    B --> C["foreach SRCS: 8 источников,<br/>строка = имя списка + url ipverse asn-ip"]
+    B --> C["foreach SRCS из routing.yml:<br/>строка = имя списка + url"]
     C --> C1["/tool fetch в файл vpn-dl.txt,<br/>mode=https, check-certificate=no, пауза 1s"]
     C1 --> C2{"fetch ok"}
     C2 -->|"нет"| C3["FAIL = FAIL + 1"]
@@ -251,7 +251,7 @@ flowchart TD
     A(["vpn-ips-apply: стадия 2"]) --> B["staged = все записи vpn-stage"]
     B --> C{"staged пуст"}
     C -->|"да"| C1["log error nothing staged,<br/>боевые списки остаются как были"]
-    C -->|"нет"| D["foreach 5 списков: vpn-youtube, vpn-instagram,<br/>vpn-telegram, vpn-linkedin, vpn-extra"]
+    C -->|"нет"| D["foreach списков сервисов из routing.yml"]
     D --> D1["new = записи vpn-stage с comment = этот список"]
     D1 --> D2{"new не пуст"}
     D2 -->|"нет"| D3["список не меняется —<br/>источник упал, старое содержимое сохраняется"]
@@ -279,7 +279,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A(["vpn-host-sync: запуск по планировщику"]) --> B["WILD: две записи —<br/>vpn-extra и шаблон *.3ds.modirum.com,<br/>vpn-extra и шаблон *.guitar-pro.eu"]
+    A(["vpn-host-sync: запуск по планировщику"]) --> B["WILD: wildcard-зоны из routing.yml<br/>(пара list + *.zone)"]
     B --> C["foreach wildcard: zone = шаблон без ведущей звёздочки"]
     C --> D["foreach /ip dns cache where type=A"]
     D --> E{"имя из кэша заканчивается на zone"}
@@ -293,8 +293,8 @@ flowchart TD
 
 * Отличие от прохода по кэшу в `vpn-ips-update`: здесь читаются только wildcard-записи, и запись
   ищется по **суффиксу** зоны, а не по вхождению всего имени хоста.
-* Новая wildcard-запись (`"<список>|*.<зона>"`) должна быть продублирована в `:local WILD` этого
-  скрипта, иначе её подхватит только ночное обновление.
+* `WILD` заполняется из `routing.yml` (`services[].wildcards`) — отдельно дублировать зону в скрипте
+  не нужно.
 
 ---
 
@@ -308,7 +308,7 @@ flowchart TD
 flowchart TD
     A(["main_test"]) --> B["load_dst: GET address-list DST_LIST,<br/>снимок vpn-dst в WORK/vpn-dst.txt"]
     B --> C["печать числа записей в vpn-dst"]
-    C --> D["10 x run_test: имя, URL, маркер в теле,<br/>минимальный размер, допустимые HTTP-коды"]
+    C --> D["11 x run_test: имя, URL, маркер в теле,<br/>минимальный размер, допустимые HTTP-коды"]
     D --> E["curl --max-time 40, Connection: close, User-Agent браузера<br/>метрики: http_code, size_download, remote_ip"]
     E --> F["проверки: код в допуске, размер не меньше минимума,<br/>маркер найден в теле, remote IP покрыт vpn-dst"]
     F --> G{"все четыре проверки прошли"}
@@ -328,6 +328,7 @@ flowchart TD
 | `cardinal` | за Cloudflare, на простой GET отвечает `403` — допустимы оба кода, важна маршрутизация |
 | `modirum` | корень ACS сбрасывает простой GET в `000`, поэтому берётся `/robots.txt` (`200`, `User-agent`) |
 | `guitarpro` | CDN-хосты отдают на корень `404`, поэтому берётся `/robots.txt` у `assets-wp` (все имена зоны — за одной парой anycast-адресов) |
+| `x` | прямой доступ к `x.com` с этой машины не проходит (`000`), поэтому проверяется `/robots.txt` (`200`, `User-agent`); через туннель remote IP `172.66.0.227` попадает в `vpn-dst` |
 
 Тесты имеют смысл только с рабочей машины (192.168.88.28): её шлюз по умолчанию — MikroTik.
 
@@ -400,7 +401,7 @@ sequenceDiagram
 | `internal/ros` (`Get`/`Send`/`Delete`) | REST-транспорт: Basic auth, таймауты 30/120/60 с, тело ошибки сохраняется |
 | `internal/ros` (`ScriptID`/`PushScript`/`RunScript`) | `.id` по имени, `PATCH`/`PUT` с CR-strip и JSON без HTML-экранирования, `POST /system/script/run` с повтором при `404` |
 | `internal/ros` (`List`/`Count`/`SystemResource`) | разбор JSON (числа как `json.Number`), размеры списков, `/system/resource` |
-| `internal/rsc` (`Render`) | подстановка параметров `.env` в тексты `.rsc` (эквивалент прежнего `sync_params`) |
+| `internal/rsc` (`Render`) | подстановка ресурсов из `routing.yml` (`LISTS`/`SRCS`/`HOSTS`/`WILD`/...) и параметров `.env` в шаблоны `.rsc` |
 | `internal/report` (`ShowEnv`/`Objects`/`Lists`/`LogTail`) | отчёт: окружение, таблица, маршрут, правила по тегу, скрипты, планировщики, файлы, размеры списков, лог |
 | `internal/modes` (`Setup`/`Update`/`Verify`/`Test`/`Cleanup`/`PrintRSC`) | режимы работы |
 | `internal/modes` (`loadDST`/`ipInDST`/`runTest`) | снимок `vpn-dst`, проверка «IP покрыт списком» (`net/netip`), одна приёмочная проверка |
@@ -414,7 +415,7 @@ sequenceDiagram
 | `--setup`, `--all`, без аргумента | да | `vpn-setup`, затем `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync`, отчёт и тесты |
 | `--update`, `--update-only` | только списки | `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync` |
 | `--verify` | нет | только `GET`-запросы и печать состояния |
-| `--test` | нет | 10 https-запросов с этой машины |
+| `--test` | нет | 11 https-запросов с этой машины |
 | `--cleanup` | да (удаляет всё своё) | `vpn-cleanup`, затем `DELETE` пяти скриптов |
 | `--print-rsc` | нет | ничего, печатает встроенные тексты |
 | `--dry-run` | нет | печатает план REST-запросов (GET-ы при этом выполняются) |

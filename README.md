@@ -1,4 +1,4 @@
-# Туннельная маршрутизация YouTube / Instagram / LinkedIn / Telegram, Cardinal, Modirum и Guitar Pro через RaspberryPi → VPS
+# Туннельная маршрутизация YouTube / Instagram / LinkedIn / Telegram / X (x.com), Cardinal, Modirum и Guitar Pro через RaspberryPi → VPS
 
 `mikrotik-routing` — утилита на Go, которая настраивает MikroTik так, чтобы трафик к заданным
 ресурсам уходил **не напрямую в интернет**, а через RaspberryPi (192.168.88.186), который
@@ -7,7 +7,7 @@
 Настройка применяется с этой машины (Windows + WSL) по **RouterOS REST API** — ssh/sshpass не нужны.
 Утилиту можно запускать повторно сколько угодно раз: она сама снимает свои прошлые объекты,
 подтягивает свежие IP-списки с GitHub, включает ежедневное обновление по расписанию и проверяет
-результат приёмочными тестами (10 https-запросов с этой машины).
+результат приёмочными тестами (11 https-запросов с этой машины).
 
 ---
 
@@ -62,8 +62,9 @@
 
 ## Как это работает на MikroTik
 
-Вся конфигурация создаётся RouterOS-скриптом `vpn-setup` (встроен в бинарь —
-`internal/rsc/vpn-setup.rsc`, — на роутер заливается через REST). Этот скрипт идемпотентен: при
+Вся конфигурация создаётся RouterOS-скриптом `vpn-setup` (шаблон — `internal/rsc/vpn-setup.rsc`,
+встроен в бинарь; списки и остальные ресурсы подставляются из `routing.yml` при заливке через
+REST). Скрипт идемпотентен: при
 каждом запуске он сначала снимает свои прошлые объекты (все помечены комментарием с префиксом
 `vpn-tunnel:`) и легаси-конфигурацию предыдущего подхода (172 статических маршрута в main, списки
 `toVPN` / `toVPN-Telegram`, скрипт и планировщик `update-vpn-ips`), а затем создаёт заново:
@@ -76,7 +77,7 @@
 | 4 | raw: `action=notrack` для LAN → vpn-dst | отключает conntrack (иначе ACK-и клиентов считаются invalid и `forward drop invalid` их режет) |
 | 5 | raw: `action=notrack` для vpn-dst → LAN | то же для обратного направления (ответы RaspberryPi) |
 | 6 | filter: `chain=forward action=accept connection-state=established,related,untracked` (ставится первым) | пропускает notrack-и соединения через forward |
-| 7 | списки адресов `vpn-youtube`, `vpn-instagram`, `vpn-telegram`, `vpn-linkedin`, `vpn-extra` + объединяющий `vpn-dst` | то, что попадает в туннель |
+| 7 | списки адресов `vpn-youtube`, `vpn-instagram`, `vpn-telegram`, `vpn-linkedin`, `vpn-x`, `vpn-extra` + объединяющий `vpn-dst` | то, что попадает в туннель |
 | 8 | RouterOS-скрипты `vpn-ips-update` (стейджинг), `vpn-ips-apply` (применение) и `vpn-host-sync` (добор wildcard-имён) + планировщики `vpn-ips-update` (ежедневно 04:30) и `vpn-host-sync` (каждые 5 мин) | обновление списков: готовые IP-листы с GitHub + резолв имён на роутере + подхват имён из wildcard-зон |
 
 Важные особенности реализации:
@@ -98,19 +99,25 @@
 
 ## Требования
 
-* **Хост для запуска:** Windows + WSL (Ubuntu), из каталога проекта. Шлюз по умолчанию на этом
-  хосте — MikroTik 192.168.88.1 (тесты идут с него, поэтому трафик реально заворачивается).
-* **Сборка:** Go 1.22+:
-  `go build -o mikrotik-routing ./cmd/mikrotik-routing`. Внешних зависимостей нет — `curl` и
-  `python3` в рантайме не нужны.
+* **Хост для запуска:** Windows (нативно или в WSL Ubuntu), из каталога проекта. Шлюз по
+  умолчанию на этом хосте — MikroTik 192.168.88.1 (тесты идут с него, поэтому трафик реально
+  заворачивается).
+* **Сборка:** Go 1.22+; внешних зависимостей нет — `curl` и `python3` в рантайме не нужны.
+  * Windows (PowerShell): `go build -o mikrotik-routing.exe ./cmd/mikrotik-routing` или
+    `powershell -ExecutionPolicy Bypass -File .\build-windows.ps1`;
+  * Linux/WSL: `go build -o mikrotik-routing ./cmd/mikrotik-routing`.
+* **Файл `routing.yml` обязателен для всех режимов.** В нём заданы маршрутизируемые ресурсы
+  (списки, источники, домены, wildcard-зоны) и приёмочные проверки; без него режимы завершаются
+  ошибкой с подсказкой про `routing.example.yml`. Другой файл: `--config PATH` или `CONFIG_FILE`.
 * **MikroTik:** RouterOS 7.23+ (проверено на 7.23.2 и 7.24.4, RB2011UiAS-2HnD, 192.168.88.1),
   включённый REST API (`http://192.168.88.1/rest`, сервис `www`).
 * **Файл `.env` с доступами:** логин/пароль RouterOS и параметры стенда утилита берёт из `.env`
   рядом с бинарём (шаблон — `.env.example`), см. [Настройка (.env)](#настройка-env). В коде и в
   этом README секретов нет.
 * **Туннель уже поднят:** на RaspberryPi работает `openconnect` до VPS, интерфейс `tun0`.
-* Запуск — готовым бинарём: `./mikrotik-routing --verify` (из WSL). Собирать и запускать удобно
-  одной командой через `wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && …"`.
+* Запуск — готовым бинарём рядом с `routing.yml` и `.env`: `./mikrotik-routing --verify` (WSL) или
+  `.\mikrotik-routing.exe --verify` (PowerShell). Собирать и запускать из WSL удобно одной командой
+  через `wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && …"`.
 
 ---
 
@@ -141,11 +148,16 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cp .env.example .env"
 
 * Параметры `LAN_SUBNET`, `TUNNEL_GW`, `TABLE`, `DST_LIST`, `STAGE_LIST`, `SCHED_TIME`,
   `SYNC_INTERVAL` утилита подставляет **в тексты встроенных RouterOS-скриптов** (`:local
-  LAN/GW/TBL/DST/STAGE`, `:local LISTS`, `start-time=`, `interval=`, комментарии `AUTO:<list>`) при
-  каждом запуске — править вручную ничего не нужно: поменяли `.env` → запустили `--setup`.
+  LAN/GW/TBL/DST/STAGE`, `start-time=`, `interval=`, комментарии `AUTO:<list>`) при каждом
+  запуске — править вручную ничего не нужно: поменяли `.env` → запустили `--setup`.
+* **Маршрутизируемые ресурсы задаются только в `routing.yml`**: списки сервисов, источники
+  IP-листов, домены, wildcard-зоны и приёмочные проверки. В `.rsc` на их месте стоят подстановки
+  (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`, `{{APPLY_LISTS}}`, `{{CLEANUP_LISTS}}`),
+  которые заполняются при каждом запуске. Поэтому новый хост добавляется правкой `routing.yml` и
+  повторным `--setup`/`--update` — **без правки кода и без пересборки бинаря**.
 * Имена служебных объектов (`vpn-setup`, `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync`,
-  `vpn-cleanup`, тег `vpn-tunnel:`, списки по сервисам `vpn-youtube` / `vpn-instagram` /
-  `vpn-telegram` / `vpn-linkedin` / `vpn-extra`) не настраиваются — они фиксированы в коде.
+  `vpn-cleanup`, тег `vpn-tunnel:`) фиксированы в коде; имена address-list задаются в
+  `routing.yml` (`services[].list`).
 * Другой файл вместо `.env`: `ENV_FILE=/path/secret.env ./mikrotik-routing --verify`
   (пригодится, если доступы лежат вне каталога проекта).
 * Значения можно задать и переменными окружения — файл `.env` их перекрывает.
@@ -166,8 +178,9 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cp .env.example .env"
 Сначала доступы (см. [Настройка (.env)](#настройка-env)) и сборка:
 
 ```bash
-cp .env.example .env                                  # и вписать MT_HOST / MT_USER / MT_PASS
-go build -o mikrotik-routing ./cmd/mikrotik-routing
+cp .env.example .env                                        # и вписать MT_HOST / MT_USER / MT_PASS
+go build -o mikrotik-routing ./cmd/mikrotik-routing          # Linux/WSL
+go build -o mikrotik-routing.exe ./cmd/mikrotik-routing      # Windows (PowerShell)
 ```
 
 Затем полный прогон «с нуля / поверх текущего состояния» — настройка + обновление списков + тесты:
@@ -271,6 +284,12 @@ SYNC_INTERVAL=5m                # как часто доборы wildcard-имё
 
 ## Что именно маршрутизируется
 
+**Маршрутизируемые ресурсы задаются только в `routing.yml`.** В `internal/rsc/*.rsc` нет ни одного
+имени или адреса: на их месте стоят подстановки (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`,
+`{{APPLY_LISTS}}`, `{{CLEANUP_LISTS}}`), которые заполняются из конфигурации при каждом
+`--setup` / `--update` / `--print-rsc`. Поэтому новый хост добавляется правкой `routing.yml` и
+повторным запуском — **без правки кода и без пересборки бинаря**.
+
 Списки наполняются готовыми агрегированными IP-листами из GitHub-репозитория
 [ipverse/asn-ip](https://github.com/ipverse/asn-ip) (файлы `ipv4-aggregated.txt` по номеру AS),
 которые там обновляются автоматически:
@@ -281,15 +300,18 @@ SYNC_INTERVAL=5m                # как часто доборы wildcard-имё
 | `vpn-instagram` | AS32934 (Meta) | Instagram + FB CDN |
 | `vpn-telegram` | AS62041, AS59930, AS44907, AS211157 | Telegram |
 | `vpn-linkedin` | AS14413 (LinkedIn) **+** резолв имён на роутере | LinkedIn отдаётся через anycast Cloudflare (104.18.x / 172.64.x), этих адресов в AS14413 нет |
+| `vpn-x` | AS13414, AS35995 (X/Twitter) **+** резолв имён на роутере | X/Twitter: `x.com`, `api.x.com`, `twitter.com`, `t.co` и ассеты `*.twimg.com` отдаются через anycast Cloudflare/Fastly (172.66.x, 162.159.x, 146.75.x), которых в ASN-листах нет; AS13414/AS35995 покрывают собственные диапазоны (например `syndication.twimg.com`). Плюс wildcard `*.x.com` |
 | `vpn-extra` | только резолв имён на роутере | ресурсы, которых нет ни в одном ASN-листе: `client.cardinaltrusted.com` (3-D Secure / CardinalCommerce), ACS Modirum (`acs[1-3].3ds.modirum.com` + wildcard `*.3ds.modirum.com`) и CDN Guitar Pro (`player-assets` / `assets-wp` / `assets-ps` / `msb-assets` + wildcard `*.guitar-pro.eu`) |
-| `vpn-dst` | объединение пяти списков выше | именно его читают правила mangle/raw |
+| `vpn-dst` | объединение шести списков выше | именно его читают правила mangle/raw |
 | `vpn-stage` | служебный (стейджинг) | пуст между обновлениями |
 
-**Имена, которые резолвит роутер.** В `vpn-ips-update` есть список `:local HOSTS` в формате
-`"<список>|<имя>"` — тот же разделитель `|`, что и у источников `SRCS`:
+**Имена, которые резолвит роутер.** Они перечислены в `routing.yml` (`services[].hosts`), а при
+заливке превращаются в `:local HOSTS` формата `"<список>|<имя>"` — тот же разделитель `|`, что и
+у источников `SRCS`:
 
 ```
 "vpn-linkedin|linkedin.com"; "vpn-linkedin|www.linkedin.com"; …; "vpn-extra|client.cardinaltrusted.com";
+"vpn-x|x.com"; "vpn-x|api.x.com"; …; "vpn-x|*.x.com";
 "vpn-extra|acs.3ds.modirum.com"; …; "vpn-extra|*.3ds.modirum.com";
 "vpn-extra|player-assets.guitar-pro.eu"; …; "vpn-extra|*.guitar-pro.eu"
 ```
@@ -341,8 +363,22 @@ Certificate Transparency и проверены DoH-запросами): `player-
 остальных имён зоны (включая `-dev`/`-staging`, они на тех же адресах) идёт через туннель уже с первого
 запроса. Запись `*.guitar-pro.eu` — страховка на случай, если CDN переедет на новые имена или адреса.
 
-Размеры списков после последнего обновления: `vpn-dst` 180, `vpn-youtube` 111, `vpn-instagram` 34,
-`vpn-telegram` 10, `vpn-linkedin` 17, `vpn-extra` 8 (четыре адреса Modirum + два anycast-адреса
+**Зачем это X (x.com).** `x.com`, `www.x.com`, `api.x.com`, `twitter.com`, `t.co`, `upload.twitter.com`
+и ассеты (`abs` / `pbs` / `video` / `ton`.twimg.com, `cdn.syndication.twimg.com`) отдаются через
+anycast Cloudflare и Fastly. Наблюдения: Cloudflare — `172.66.0.227`, `162.159.140.229` (у
+`api.x.com` — через CNAME `dynamic.x.com.cdn.cloudflare.net`), Fastly — `151.101.194.146` для
+`x.com` и `146.75.116.158-159` для ассетов. X периодически меняет пару адресов, поэтому новый адрес
+подхватывает полный резолв (`--update` или ночной прогон); `vpn-host-sync` добирает только
+wildcard-зоны (`*.x.com`), apex `x.com` он не покрывает. Ни этих адресов, ни ассетов нет ни в одном
+ASN-листе, поэтому имена перечислены в `hosts` (`routing.yml`) и резолвятся на роутере; `AS13414` и
+`AS35995` добавляют собственные диапазоны X (`syndication.twimg.com` — `104.244.42.x`). Wildcard
+`*.x.com` — страховка для остальных имён зоны (клиент спросил имя → оно в кэше DNS → адрес в туннеле).
+Напрямую с этой машины `x.com` не открывается вообще (TLS-таймаут, `curl` возвращает `000`), а через
+туннель `https://x.com/robots.txt` отдаёт `200` и `User-agent: *` — это и есть доказательство маршрута.
+
+Размеры списков после последнего обновления: `vpn-dst` 208, `vpn-youtube` 111, `vpn-instagram` 34,
+`vpn-telegram` 10, `vpn-linkedin` 17, `vpn-x` 28 (14 префиксов AS13414/AS35995 + 14 адресов
+Cloudflare/Fastly и кэша DNS), `vpn-extra` 8 (четыре адреса Modirum + два anycast-адреса
 Cardinal/Cloudflare + два anycast-адреса Guitar Pro). Цифры меняются вместе с данными на GitHub —
 актуальные всегда видны в `--verify`.
 
@@ -351,7 +387,7 @@ Cardinal/Cloudflare + два anycast-адреса Guitar Pro). Цифры мен
 ## Обновление IP-списков по расписанию
 
 Обновление выполняет **сам роутер**: RouterOS-скрипт `vpn-ips-update` скачивает листы через
-`/tool fetch`, парсит их, резолвит имена из `:local HOSTS` и складывает всё в `vpn-stage`, а второй
+`/tool fetch`, парсит их, резолвит имена из `HOSTS` (сгенерирован из `routing.yml`) и складывает всё в `vpn-stage`, а второй
 скрипт `vpn-ips-apply` переносит стейджинг в боевые списки. Внешний сервер для этого не нужен,
 расписание работает без участия компьютера.
 
@@ -398,7 +434,7 @@ RouterOS **обрывает скрипт, запущенный через REST A
 `{"detail":"Session closed","error":400,"message":"Bad Request"}`, и скрипт действительно убивается
 на середине (проверено на этом стенде: `:delay 80s` в скрипте, запущенном `POST /system/script/run`,
 до конца не доходит). Полный цикл обновления в 60 секунд не укладывается — на RB2011 это
-скачивание восьми источников (~25 с) + резолв и проход по кэшу DNS (~10 с) + перенос в списки (~35 с).
+скачивание десяти источников (~25 с) + резолв и проход по кэшу DNS (~10 с) + перенос в списки (~35 с).
 Поэтому обновление разбито так, чтобы **каждый REST-вызов укладывался в лимит**:
 
 | Стадия | RouterOS-скрипт | Что делает | Время |
@@ -418,7 +454,8 @@ RouterOS **обрывает скрипт, запущенный через REST A
 
 ## Приёмочные тесты
 
-`--test` (и полный прогон в конце) делает 10 HTTPS-запросов с этого хоста и проверяет не только
+`--test` (и полный прогон в конце) берёт проверки из `tests:` в `routing.yml` (сейчас это 11
+HTTPS-запросов с этого хоста) и проверяет не только
 код ответа, но и «валидность» контента и то, что трафик реально ушёл в туннель:
 
 | Тест | URL | Маркер в теле | Мин. размер | Допустимые коды |
@@ -433,6 +470,7 @@ RouterOS **обрывает скрипт, запущенный через REST A
 | cardinal | `https://client.cardinaltrusted.com/` | — | 100 B | `200`, `403` |
 | modirum | `https://acs.3ds.modirum.com/robots.txt` | `User-agent` | 10 B | `200` |
 | guitarpro | `https://assets-wp.guitar-pro.eu/robots.txt` | `User-agent` | 10 B | `200` |
+| x | `https://x.com/robots.txt` | `User-agent` | 10 B | `200` |
 
 Про Modirum отдельно: запрос «в корень» (`https://acs.3ds.modirum.com/`) как приёмочный тест **не
 годится** — ACS сбрасывает поток на простой GET (это адрес, куда 3DS-флоу делает POST), и `curl`
@@ -445,6 +483,10 @@ RouterOS **обрывает скрипт, запущенный через REST A
 `/legal/user-agreement` — она отдаётся нормально (`200`, ~180 КБ, в `<title>` есть `LinkedIn`).
 Проверка маршрутизации от этого не страдает: remote IP по-прежнему обязан быть в `vpn-dst`.
 
+Про X: прямой доступ к `x.com` с этого хоста не проходит (TLS-таймаут, код `000`), поэтому тест идёт на
+`https://x.com/robots.txt` — через туннель он отдаёт `200`, тело `User-agent: *`; remote IP (любой
+актуальный адрес X — например `151.101.194.146` или anycast Cloudflare) обязан быть в `vpn-dst`.
+
 Для каждого запроса проверяются четыре условия:
 
 1. HTTP-код входит в список допустимых (`200` везде, кроме `client.cardinaltrusted.com`: он за
@@ -456,7 +498,8 @@ RouterOS **обрывает скрипт, запущенный через REST A
 
 Вывод — таблица со `PASS`/`FAIL` и причиной (`http-403`, `size<20000`, `marker`, `not-tunnelled`),
 в конце `all acceptance tests PASSED` либо `N acceptance test(s) FAILED`. Код возврата — число
-проваленных тестов. Запуск отдельно: `./mikrotik-routing --test` (или `bash test-connectivity.sh`).
+проваленных тестов. Запуск отдельно: `./mikrotik-routing --test` (Windows: `.\mikrotik-routing.exe --test`)
+или `bash test-connectivity.sh`.
 
 > Тесты запускаются **только с этого хоста** (192.168.88.28) — с роутера/RaspberryPi/VPS они не нужны
 > и не имеют смысла: там своя таблица маршрутизации.
@@ -470,7 +513,7 @@ RouterOS **обрывает скрипт, запущенный через REST A
 | `cmd/mikrotik-routing/main.go` | точка входа: режимы, `--dry-run`, справка, коды возврата |
 | `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
 | `internal/ros/` | REST-клиент RouterOS (Basic auth, таймауты, заливка/запуск скриптов, `DELETE`) |
-| `internal/rsc/` | встроенные RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`) и подстановка параметров `.env` |
+| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры стенда — из `.env` |
 | `internal/report/` | отчёт `--verify` и `--update`: таблица, маршрут, правила, скрипты, планировщики, списки, лог |
 | `internal/config/` | чтение `.env`, значения по умолчанию, фиксированные имена объектов |
 | `.env` | **(в git не хранится)** логины/пароли и параметры стенда; читается рядом с бинарём |
@@ -482,6 +525,7 @@ RouterOS **обрывает скрипт, запущенный через REST A
 | `.gitignore` | игнорирует `.env`, локальные логи и собранный бинарь |
 | `auto_update_mikrotik_ips.sh` | обёртка: `--update` (обновить IP-списки) / `--verify` |
 | `test-connectivity.sh` | обёртка: `--test` (приёмочные тесты) |
+| `build-windows.ps1` | сборка нативного Windows-бинаря `mikrotik-routing.exe` (рядом с `routing.yml` и `.env`) |
 | `AGENTS.md` | краткая памятка для AI-агентов/разработчиков: как запускать, проверять и что нельзя ломать |
 | `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения — режимы, `vpn-setup`, две стадии обновления списков, `vpn-host-sync`, тесты, снос |
 | `README.md` | этот документ: как работает, как запускать, диагностика, история |
@@ -498,12 +542,13 @@ RouterOS **обрывает скрипт, запущенный через REST A
 
 Такую запись **переживает `--update`** (updater удаляет только `AUTO:*`), а если тот же адрес
 пришёл из GitHub — он попадёт в счётчик `duplicates`. Но помните: **полный `--setup` очищает
-управляемые списки** (`vpn-dst`, `vpn-youtube`, `vpn-instagram`, `vpn-telegram`, `vpn-linkedin`,
+управляемые списки** (все списки сервисов из `routing.yml`, объединяющий `vpn-dst`, служебный
 `vpn-stage`, а также легаси-списки `toVPN*`), поэтому ручная запись в `vpn-dst` после
 `--setup` пропадёт — её нужно добавить заново.
 
 **Адрес, который должен выжить при любом запуске.** Заведите собственный список и своё правило
-(утилита трогает только списки из `:local LISTS` и правила с тегом `vpn-tunnel:`):
+(утилита трогает только списки, перечисленные в `routing.yml`, плюс `vpn-dst`/`vpn-stage`, и правила
+с тегом `vpn-tunnel:`):
 
 ```
 /ip firewall address-list add list=my-vpn-extra address=203.0.113.7/32 comment="my-office"
@@ -529,31 +574,42 @@ RouterOS **обрывает скрипт, запущенный через REST A
 Для полноты можно продублировать адрес в `vpn-<service>`-список, если важно видеть его
 в разбивке по сервисам; для самой маршрутизации достаточно `vpn-dst`.
 
-**Новый источник IP-листов.** Правьте `internal/rsc/vpn-ips-update.rsc` (этот текст встроен в бинарь):
+**Новый ресурс / источник IP-листов.** Всё, что маршрутизируется, задаётся **только** в
+`routing.yml`; `internal/rsc/*.rsc` — шаблоны без имён и адресов.
 
-1. добавьте строку в `:local SRCS {"<список>|<URL>"; ...}` — например
-   `"vpn-x|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/12345/ipv4-aggregated.txt"`;
-2. если список новый, добавьте его имя в `:local LISTS` в `vpn-setup.rsc` (там же, где
-   `vpn-youtube;vpn-instagram;vpn-telegram;vpn-linkedin;vpn-dst;vpn-stage`);
-3. добавьте имя списка в цикл разбора в `vpn-ips-update.rsc` (`:foreach l in={"vpn-youtube";...}`),
-   иначе он останется только в `vpn-stage`;
-4. для доменов, которые надо резолвить на роутере, допишите пару `"<список>|<имя>"` в `:local HOSTS`
-   (для нового имени нужен и свой список — см. п. 2);
-5. для **целой зоны** используйте wildcard-запись `"<список>|*.<зона>"` (например
-   `"vpn-extra|*.3ds.modirum.com"`): она не резолвится, а набирается из кэша DNS роутера — то есть из
-   имён, которые спросили клиенты LAN. Такую запись нужно продублировать в `:local WILD` внутри
-   `vpn-host-sync.rsc`, иначе частый добор (каждые `SYNC_INTERVAL`) её не увидит и имя попадёт в туннель
-   только после ночного обновления. Помните, что **до первого запроса клиента** адресов у такой зоны не
-   будет: пока имя никто не спросил, роутер о нём не знает;
-6. если имена зоны известны заранее (Certificate Transparency + DoH-проверка), перечислите их явно по
-   п. 4: тогда адреса попадут в туннель **с первого запроса**, а wildcard останется страховкой. Именно
-   так сделано для `*.guitar-pro.eu`: у зоны нет DNS-wildcard, но все её имена отдают одну пару
-   Cloudflare-адресов, поэтому четырёх продакшн-имён в `HOSTS` достаточно для всей зоны;
-7. пересоберите бинарь (`go build -o mikrotik-routing ./cmd/mikrotik-routing`), запустите полный
-   цикл (`./mikrotik-routing`) и убедитесь, что новый список наполнился в `--verify`.
+1. добавьте сервис (или допишите в существующий) в `services`:
+
+   ```yaml
+   - name: x
+     list: vpn-x
+     sources:
+       - https://raw.githubusercontent.com/ipverse/asn-ip/master/as/13414/ipv4-aggregated.txt
+     hosts:
+       - x.com
+       - api.x.com
+     wildcards:
+       - "*.x.com"
+   ```
+
+   `list` — имя address-list на роутере; `sources` — https-файлы с префиксами; `hosts` — имена,
+   которые роутер резолвит сам; `wildcards` — зоны, имена которых добираются из кэша DNS;
+2. добавьте приёмочную проверку в `tests` (`name`, `url`, `marker`, `min_size`, `codes`) — `--test`
+   возьмёт её прямо из конфигурации;
+3. проверьте файл: `./mikrotik-routing --print-config` (валидация и нормализованный YAML);
+4. посмотрите, что получится на роутере, ничего не меняя: `./mikrotik-routing --print-rsc` — в
+   текстах уже подставлены ваши списки, источники, имена и wildcard-зоны;
+5. примените: `./mikrotik-routing --setup` (полная пересборка) или `./mikrotik-routing --update`
+   (только обновить списки). **Пересобирать бинарь не нужно** — `routing.yml` читается при запуске;
+6. убедитесь в `--verify`, что список наполнился, и в `--test`, что новая проверка проходит.
 
 Шаблон URL — обычный текстовый файл с одним префиксом в строке; строки с `#` и `:` (комментарии
 и IPv6-заголовки) отбрасываются, `\r` в конце строк срезается.
+
+Если имена зоны известны заранее (Certificate Transparency + DoH), перечислите их в `hosts`: адреса
+попадут в туннель с первого запроса, а `wildcards` останется страховкой. Wildcard-зоны из
+`routing.yml` автоматически попадают и в `vpn-ips-update` (`HOSTS`), и в `vpn-host-sync` (`WILD`) —
+дублировать их в коде не нужно. Помните, что до первого запроса клиента адресов у wildcard-зоны не
+будет: пока имя никто не спросил, роутер о нём не знает.
 
 
 ---
@@ -818,11 +874,11 @@ RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-
 вернуть адрес уже не сможет (нужен полный резолв: `--update` или ночной прогон). Именно это и
 наблюдалось в первой попытке, сделанной через полчаса после обновления: скрипт корректно промолчал.
 
-Итог: **10 из 10 PASSED**, код возврата `0`. Тогда же проверено: default-маршрут в таблице `vpn`
+Итог: **11 из 11 PASSED**, код возврата `0`. Тогда же проверено: default-маршрут в таблице `vpn`
 активен, на месте 1 правило mangle + 2 raw + 1 filter с тегом `vpn-tunnel:`, в main-таблице
 0 маршрутов через 192.168.88.186, временных файлов на роутере нет, четыре скрипта
 (`vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`), планировщик
 (`start=04:30 interval=1d`) запускает обе стадии обновления, второй планировщик
-(`interval=5m`) — добор wildcard-имён, `vpn-dst = 180`, `vpn-extra = 8`.
+(`interval=5m`) — добор wildcard-имён, `vpn-dst = 208`, `vpn-x = 28`, `vpn-extra = 8`.
 Ночной автономный прогон подтверждён логом роутера: `2026-10-08 04:30:31 … vpn-ips-update: done`.
 

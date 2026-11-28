@@ -12,51 +12,12 @@ import (
 	"miktunnel/internal/config"
 	"miktunnel/internal/report"
 	"miktunnel/internal/ros"
+	"miktunnel/internal/routing"
 )
 
 func dstContaining(addr string) []netip.Prefix {
 	a := netip.MustParseAddr(addr)
 	return []netip.Prefix{netip.PrefixFrom(a, a.BitLen())}
-}
-
-// The ten checks must stay exactly the bash list (a typo here would silently
-// weaken the acceptance run).
-func TestChecksTable(t *testing.T) {
-	if len(checks) != 10 {
-		t.Fatalf("%d checks, want 10", len(checks))
-	}
-	byName := make(map[string]Check, len(checks))
-	for _, c := range checks {
-		byName[c.Name] = c
-	}
-	expected := map[string]string{
-		"youtube":      "https://www.youtube.com/",
-		"googlevideo":  "https://redirector.googlevideo.com/report_mapping",
-		"instagram":    "https://www.instagram.com/",
-		"cdninstagram": "https://static.cdninstagram.com/robots.txt",
-		"linkedin":     "https://www.linkedin.com/legal/user-agreement",
-		"telegram":     "https://telegram.org/",
-		"tme":          "https://t.me/telegram",
-		"cardinal":     "https://client.cardinaltrusted.com/",
-		"modirum":      "https://acs.3ds.modirum.com/robots.txt",
-		"guitarpro":    "https://assets-wp.guitar-pro.eu/robots.txt",
-	}
-	for name, url := range expected {
-		c, ok := byName[name]
-		if !ok {
-			t.Errorf("check %q is missing", name)
-			continue
-		}
-		if c.URL != url {
-			t.Errorf("%s URL = %q, want %q", name, c.URL, url)
-		}
-	}
-	if got := strings.Join(byName["cardinal"].Codes, ","); got != "200,403" {
-		t.Errorf("cardinal codes = %q, want 200,403", got)
-	}
-	if byName["youtube"].Marker != "youtube" || byName["youtube"].MinSize != 20000 {
-		t.Errorf("youtube marker/min = %q/%d", byName["youtube"].Marker, byName["youtube"].MinSize)
-	}
 }
 
 func TestRunTestPasses(t *testing.T) {
@@ -70,7 +31,7 @@ func TestRunTestPasses(t *testing.T) {
 
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if !runTest(p, dstContaining("127.0.0.1"), Check{Name: "t", URL: srv.URL, Marker: "youtube", MinSize: 10}) {
+	if !runTest(p, dstContaining("127.0.0.1"), routing.Test{Name: "t", URL: srv.URL, Marker: "youtube", MinSize: 10}) {
 		t.Fatalf("check failed:\n%s", buf.String())
 	}
 	for _, want := range []string{"   PASS ", srv.URL, "in vpn-dst", "marker ok"} {
@@ -90,7 +51,7 @@ func TestRunTestAcceptedCodes(t *testing.T) {
 	// default: only 200 is accepted
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if runTest(p, dstContaining("127.0.0.1"), Check{URL: srv.URL}) {
+	if runTest(p, dstContaining("127.0.0.1"), routing.Test{URL: srv.URL}) {
 		t.Fatalf("403 must fail without an explicit allowance:\n%s", buf.String())
 	}
 	if !strings.Contains(buf.String(), "http-403") {
@@ -99,7 +60,7 @@ func TestRunTestAcceptedCodes(t *testing.T) {
 
 	// client.cardinaltrusted.com answers a plain GET with 403 by design
 	buf.Reset()
-	if !runTest(p, dstContaining("127.0.0.1"), Check{URL: srv.URL, Codes: []string{"200", "403"}}) {
+	if !runTest(p, dstContaining("127.0.0.1"), routing.Test{URL: srv.URL, Codes: []string{"200", "403"}}) {
 		t.Fatalf("403 must pass when listed:\n%s", buf.String())
 	}
 }
@@ -112,7 +73,7 @@ func TestRunTestSizeAndMarker(t *testing.T) {
 
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if runTest(p, dstContaining("127.0.0.1"), Check{URL: srv.URL, MinSize: 100, Marker: "youtube"}) {
+	if runTest(p, dstContaining("127.0.0.1"), routing.Test{URL: srv.URL, MinSize: 100, Marker: "youtube"}) {
 		t.Fatalf("short body without marker must fail:\n%s", buf.String())
 	}
 	for _, want := range []string{"size<100", "marker MISSING", "marker"} {
@@ -130,7 +91,7 @@ func TestRunTestNotTunnelled(t *testing.T) {
 
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if runTest(p, nil, Check{URL: srv.URL}) {
+	if runTest(p, nil, routing.Test{URL: srv.URL}) {
 		t.Fatalf("an address outside vpn-dst must fail:\n%s", buf.String())
 	}
 	if !strings.Contains(buf.String(), "NOT in vpn-dst") || !strings.Contains(buf.String(), "not-tunnelled") {
@@ -153,7 +114,7 @@ func TestRunTestDoesNotFollowRedirects(t *testing.T) {
 
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if runTest(p, dstContaining("127.0.0.1"), Check{URL: srv.URL, MinSize: 10}) {
+	if runTest(p, dstContaining("127.0.0.1"), routing.Test{URL: srv.URL, MinSize: 10}) {
 		t.Fatalf("a 302 must not pass:\n%s", buf.String())
 	}
 	if followed != 0 {
@@ -171,13 +132,48 @@ func TestRunTestConnectionRefused(t *testing.T) {
 
 	var buf bytes.Buffer
 	p := report.Printer{W: &buf}
-	if runTest(p, dstContaining("127.0.0.1"), Check{URL: url, MinSize: 10}) {
+	if runTest(p, dstContaining("127.0.0.1"), routing.Test{URL: url, MinSize: 10}) {
 		t.Fatalf("an unreachable URL must fail:\n%s", buf.String())
 	}
 	for _, want := range []string{"000", "no remote ip", "http-000", "no-ip"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("output does not contain %q:\n%s", want, buf.String())
 		}
+	}
+}
+
+// The acceptance list is configuration, not code: Test must run exactly the
+// checks routing.yml supplies, in order.
+func TestUsesConfiguredChecks(t *testing.T) {
+	checkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "User-agent: *\nDisallow: /private\n")
+	}))
+	defer checkSrv.Close()
+
+	routerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `[{"address":"127.0.0.1"}]`)
+	}))
+	defer routerSrv.Close()
+
+	cfg := config.Default("/tmp/.env")
+	cfg.Host = strings.TrimPrefix(routerSrv.URL, "http://")
+	cfg.User, cfg.Pass = "admin", "admin"
+
+	routes := &routing.Config{Tests: []routing.Test{
+		{Name: "first", URL: checkSrv.URL, Marker: "User-agent", MinSize: 10},
+		{Name: "second", URL: checkSrv.URL, MinSize: 10},
+	}}
+
+	var buf bytes.Buffer
+	fails, err := Test(&buf, cfg, routes)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if fails != 0 {
+		t.Fatalf("%d check(s) failed:\n%s", fails, buf.String())
+	}
+	if got := strings.Count(buf.String(), "PASS "); got != 2 {
+		t.Errorf("%d PASS line(s), want 2:\n%s", got, buf.String())
 	}
 }
 

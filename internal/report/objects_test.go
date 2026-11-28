@@ -54,7 +54,7 @@ func TestListsFormat(t *testing.T) {
 	src := mapSource{counts: map[string]int{"/ip/firewall/address-list?list=vpn-dst": 178}}
 
 	var buf bytes.Buffer
-	if err := (Printer{W: &buf}).Lists(src); err != nil {
+	if err := (Printer{W: &buf}).Lists(src, []string{"vpn-dst", "toVPN"}); err != nil {
 		t.Fatalf("Lists: %v", err)
 	}
 	if !strings.Contains(buf.String(), "   vpn-dst          178\n") {

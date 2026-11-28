@@ -298,14 +298,19 @@ func (t Test) validate() error {
 	return nil
 }
 
-// Lists returns the managed address lists: the service lists in configuration
-// order, then the union list and the staging list.
-func (c *Config) Lists() []string {
-	lists := make([]string, 0, len(c.Services)+2)
+// ServiceLists returns the per-service address lists in configuration order.
+func (c *Config) ServiceLists() []string {
+	lists := make([]string, 0, len(c.Services))
 	for _, s := range c.Services {
 		lists = append(lists, s.List)
 	}
-	return append(lists, c.Router.DstList, c.Router.StageList)
+	return lists
+}
+
+// Lists returns the managed address lists: the service lists in configuration
+// order, then the union list and the staging list.
+func (c *Config) Lists() []string {
+	return append(c.ServiceLists(), c.Router.DstList, c.Router.StageList)
 }
 
 // CleanupLists returns everything --cleanup removes: the managed lists and the

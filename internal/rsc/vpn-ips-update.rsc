@@ -6,63 +6,25 @@
 # A failed fetch therefore never empties a list - the staged data is simply
 # incomplete and the apply step keeps the previous contents (see README).
 #
-# Sources (GitHub, plain text maintained by ipverse, refreshed upstream):
-#   YouTube   AS15169 (Google)  AS36040 (Google/YouTube)
-#   Instagram AS32934 (Meta)
-#   Telegram  AS62041  AS59930  AS44907  AS211157
-#   LinkedIn  AS14413 (LinkedIn) + dynamic resolution of LinkedIn hostnames:
-#             LinkedIn is served through Cloudflare anycast addresses
-#             (104.18.x / 172.64.x) that are NOT announced in AS14413, so the
-#             hostnames are resolved on the router and their /32 are added too.
-#   Cardinal  client.cardinaltrusted.com (3-D Secure / CardinalCommerce) is
-#             Cloudflare fronted as well - no ASN list covers it, so it is
-#             resolved on the router in exactly the same way (list vpn-extra).
-#   Modirum   *.3ds.modirum.com (the 3-D Secure ACS of Modirum MDpay). The zone
-#             is NOT an open wildcard, and a router cannot enumerate a wildcard
-#             at all, so two things are done (both into list vpn-extra):
-#               - the ACS names that really exist are listed one by one
-#                 (acs.3ds.modirum.com .. acs3.3ds.modirum.com, addresses
-#                 .143-.146) and resolved like any other hostname;
-#               - the entry "*.3ds.modirum.com" is a WILDCARD: it is never
-#                 ':resolve'd (the pattern is not a name), it is filled from the
-#                 router's DNS cache - i.e. from the names the clients of this
-#                 LAN actually asked for. A new ACS name therefore enters the
-#                 tunnel on its own; the frequent 'vpn-host-sync' job adds it
-#                 within minutes instead of waiting for the next 04:30 refresh.
-#   GuitarPro *.guitar-pro.eu (the player asset hosts of Guitar Pro). Same shape
-#             as the Modirum zone: it is not a DNS wildcard either (a random name
-#             is NXDOMAIN), and the names that do exist (player-assets, -staging,
-#             -dev, assets-wp, assets-ps, msb-assets, msb-assets-dev,
-#             msb-assets-staging) all resolve to the SAME Cloudflare anycast pair
-#             (104.21.77.55 / 172.67.204.213) - so the production names are
-#             listed explicitly below (that is what puts those two addresses into
-#             vpn-dst on the very first request, before any client has warmed the
-#             DNS cache) and "*.guitar-pro.eu" stays as the safety net for a name
-#             that appears later.
+# Routed resources are NOT defined here. The arrays below are placeholders that
+# are filled from routing.yml when the script is pushed:
+#   SRCS  - "<list>|<url>"   plain-text prefix list (https only)
+#   HOSTS - "<list>|<name>"  resolved on the router (Cloudflare/Fastly anycast
+#                            and other addresses that no ASN list covers). A
+#                            name that starts with "*." is a wildcard zone: it
+#                            is never resolved, its addresses are taken from
+#                            the router's DNS cache, i.e. from the names the
+#                            clients of this LAN actually asked for.
+# Add or change a resource in routing.yml and run --setup (or --update to
+# refresh the lists without rebuilding the configuration).
 #
 :local STAGE "vpn-stage"
-:local SRCS {"vpn-youtube|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/15169/ipv4-aggregated.txt";
-             "vpn-youtube|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/36040/ipv4-aggregated.txt";
-             "vpn-instagram|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/32934/ipv4-aggregated.txt";
-             "vpn-telegram|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/62041/ipv4-aggregated.txt";
-             "vpn-telegram|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/59930/ipv4-aggregated.txt";
-             "vpn-telegram|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/44907/ipv4-aggregated.txt";
-             "vpn-telegram|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/211157/ipv4-aggregated.txt";
-             "vpn-linkedin|https://raw.githubusercontent.com/ipverse/asn-ip/master/as/14413/ipv4-aggregated.txt"}
+:local SRCS {{SRCS}}
 # Hostnames resolved on the router, written as "address-list|hostname" (the
 # same '|' convention the sources above use): clients resolve them through this
 # router's DNS server, and no ASN list covers them. A hostname starting with
 # "*." is a wildcard entry - see the note about Modirum above.
-:local HOSTS {"vpn-linkedin|linkedin.com";"vpn-linkedin|www.linkedin.com";"vpn-linkedin|api.linkedin.com";
-              "vpn-linkedin|static.licdn.com";"vpn-linkedin|media.licdn.com";"vpn-linkedin|www.lnkd.in";
-              "vpn-linkedin|lnkd.in";"vpn-linkedin|business.linkedin.com";
-              "vpn-extra|client.cardinaltrusted.com";
-              "vpn-extra|acs.3ds.modirum.com";"vpn-extra|acs1.3ds.modirum.com";
-              "vpn-extra|acs2.3ds.modirum.com";"vpn-extra|acs3.3ds.modirum.com";
-              "vpn-extra|*.3ds.modirum.com";
-              "vpn-extra|player-assets.guitar-pro.eu";"vpn-extra|assets-wp.guitar-pro.eu";
-              "vpn-extra|assets-ps.guitar-pro.eu";"vpn-extra|msb-assets.guitar-pro.eu";
-              "vpn-extra|*.guitar-pro.eu"}
+:local HOSTS {{HOSTS}}
 :local FN "vpn-dl.txt"
 :local FAIL 0
 
@@ -133,7 +95,7 @@
   :local ok 0
   :local attempt 0
   :if ([:find $h "*"] = 0) do={
-    # A wildcard entry ("*.3ds.modirum.com") is a pattern, not a name - the only
+    # A wildcard entry ("*.example.com") is a pattern, not a name - the only
     # thing ':resolve' can do with it is fail. Its addresses come from the DNS
     # cache pass below (that is where the clients' own lookups end up).
     :log info ("vpn-ips-update: " . $h . " is a wildcard - taken from the DNS cache")

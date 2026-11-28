@@ -18,7 +18,7 @@ func TestCleanupOrderAndOutput(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Cleanup(&buf, testConfig(srv.URL)); err != nil {
+	if err := Cleanup(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Cleanup: %v\n%s", err, buf.String())
 	}
 
@@ -63,7 +63,7 @@ func TestCleanupDryRun(t *testing.T) {
 	SetPlanner(&plan)
 	defer SetPlanner(nil)
 
-	if err := Cleanup(io.Discard, testConfig(srv.URL)); err != nil {
+	if err := Cleanup(io.Discard, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
 
@@ -83,7 +83,7 @@ func TestCleanupSkipsMissingScript(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Cleanup(&buf, testConfig(srv.URL)); err != nil {
+	if err := Cleanup(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
 	if strings.Contains(buf.String(), "vpn-host-sync' deleted") {

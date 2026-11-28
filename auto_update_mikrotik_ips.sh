@@ -6,13 +6,11 @@
 # MikroTik router (runs `mikrotik-routing --update`).
 #
 # The refresh itself runs ON the router: the RouterOS script 'vpn-ips-update'
-# downloads the GitHub IP lists (ipverse ASN data), resolves the hostnames that no
-# ASN list covers and stages everything in 'vpn-stage'; the second script
-# 'vpn-ips-apply' swaps it into vpn-youtube / vpn-instagram / vpn-telegram /
-# vpn-linkedin / vpn-extra and their union vpn-dst (read by the mangle/raw rules).
-# The wildcard entries "*.3ds.modirum.com" and "*.guitar-pro.eu" are topped up by
-# 'vpn-host-sync' every few minutes, so this script is only needed for an
-# on-demand refresh.
+# downloads the prefix lists, resolves the hostnames and reads the wildcard zones
+# defined in routing.yml, and stages everything in 'vpn-stage'; the second script
+# 'vpn-ips-apply' swaps it into the service lists and their union vpn-dst (read by
+# the mangle/raw rules). 'vpn-host-sync' tops up the wildcard zones every few
+# minutes, so this script is only needed for an on-demand refresh.
 #
 # Usage
 #   bash auto_update_mikrotik_ips.sh            # refresh now + show list sizes

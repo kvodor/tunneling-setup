@@ -16,7 +16,7 @@
 :if ([:len $staged] = 0) do={
   :log error "vpn-ips-apply: nothing staged, keeping the existing lists"
 } else={
-  :foreach l in={"vpn-youtube";"vpn-instagram";"vpn-telegram";"vpn-linkedin";"vpn-extra"} do={
+  :foreach l in={{APPLY_LISTS}} do={
     :local new [/ip firewall address-list find where list=$STAGE and comment=$l]
     :if ([:len $new] > 0) do={
       # replace our own previous entries; entries added by hand are kept

@@ -9,6 +9,7 @@ import (
 	"miktunnel/internal/config"
 	"miktunnel/internal/report"
 	"miktunnel/internal/ros"
+	"miktunnel/internal/routing"
 	"miktunnel/internal/rsc"
 )
 
@@ -24,14 +25,14 @@ var ErrFailed = errors.New("mode failed")
 // list", "swap the staging list into the live lists" and "top up the wildcard
 // names" are three separate REST calls. Each script is re-uploaded right before
 // it is started, exactly like bash does.
-func Update(w io.Writer, cfg config.Config) error {
+func Update(w io.Writer, cfg config.Config, routes *routing.Config) error {
 	p := report.Printer{W: w}
 	client := newClient(cfg)
 
 	p.Hdr("Refresh IP lists (%s)", config.UpdateScript)
 
 	t0 := time.Now()
-	if err := upload(p, client, config.UpdateScript, cfg); err != nil {
+	if err := upload(p, client, config.UpdateScript, cfg, routes); err != nil {
 		return err
 	}
 	if err := start(p, client, config.UpdateScript); err != nil {
@@ -42,7 +43,7 @@ func Update(w io.Writer, cfg config.Config) error {
 	fmt.Fprintf(w, "   stage 1/2 %s finished in %ds\n", config.UpdateScript, elapsed(t0))
 
 	t1 := time.Now()
-	if err := upload(p, client, config.ApplyScript, cfg); err != nil {
+	if err := upload(p, client, config.ApplyScript, cfg, routes); err != nil {
 		return err
 	}
 	if err := start(p, client, config.ApplyScript); err != nil {
@@ -55,7 +56,7 @@ func Update(w io.Writer, cfg config.Config) error {
 	// this point, so a failure only produces a warning - and the exit code stays 0,
 	// exactly like in bash.
 	t2 := time.Now()
-	if err := upload(p, client, config.SyncScript, cfg); err != nil {
+	if err := upload(p, client, config.SyncScript, cfg, routes); err != nil {
 		return err
 	}
 	if err := start(p, client, config.SyncScript); err != nil {
@@ -64,7 +65,7 @@ func Update(w io.Writer, cfg config.Config) error {
 		fmt.Fprintf(w, "   %s finished in %ds\n", config.SyncScript, elapsed(t2))
 	}
 
-	if err := p.Lists(client); err != nil {
+	if err := p.Lists(client, reportLists(cfg, routes)); err != nil {
 		return err
 	}
 	return p.LogTail(client, "vpn-")
@@ -72,8 +73,8 @@ func Update(w io.Writer, cfg config.Config) error {
 
 // upload renders the embedded script with the values in effect and pushes it to
 // the router, printing the bash line for the result.
-func upload(p report.Printer, client *ros.Client, name string, cfg config.Config) error {
-	text, err := rsc.Render(name, cfg)
+func upload(p report.Printer, client *ros.Client, name string, cfg config.Config, routes *routing.Config) error {
+	text, err := rsc.Render(name, cfg, routes)
 	if err != nil {
 		return err
 	}
@@ -106,4 +107,14 @@ func start(p report.Printer, client *ros.Client, name string) error {
 // elapsed returns whole seconds like bash's $SECONDS arithmetic.
 func elapsed(since time.Time) int {
 	return int(time.Since(since).Seconds())
+}
+
+// reportLists returns the list names --verify and --update print: the union
+// list, the service lists from routing.yml, the staging list and the legacy
+// names of the earlier attempts.
+func reportLists(cfg config.Config, routes *routing.Config) []string {
+	names := []string{cfg.DstList}
+	names = append(names, routes.ServiceLists()...)
+	names = append(names, cfg.StageList)
+	return append(names, routing.LegacyLists...)
 }

@@ -3,23 +3,19 @@ package modes
 import (
 	"fmt"
 	"io"
-	"os/exec"
 
 	"miktunnel/internal/config"
 	"miktunnel/internal/report"
 	"miktunnel/internal/ros"
+	"miktunnel/internal/routing"
 )
 
 // pingGateway reports whether the tunnel gateway answers. The second result is
 // false when the host has no ping at all (bash: command -v ping) and the check is
-// skipped. It is a variable so the tests do not have to touch the real gateway.
-var pingGateway = func(gateway string) (reachable, available bool) {
-	path, err := exec.LookPath("ping")
-	if err != nil {
-		return false, false
-	}
-	return exec.Command(path, "-c1", "-W2", gateway).Run() == nil, true
-}
+// skipped. It is a variable so the tests do not have to touch the real gateway;
+// defaultPing is platform specific because the ping flags differ (POSIX -c/-W,
+// Windows -n/-w).
+var pingGateway = defaultPing
 
 // Setup configures the router from scratch (bash: main_setup): preflight, upload
 // the four scripts, apply vpn-setup, then refresh the IP lists.
@@ -27,7 +23,7 @@ var pingGateway = func(gateway string) (reachable, available bool) {
 // This is the destructive mode: vpn-setup clears the managed address lists and
 // recreates every object it owns. Take a backup (/export) before running it on a
 // live stand.
-func Setup(w io.Writer, cfg config.Config) error {
+func Setup(w io.Writer, cfg config.Config, routes *routing.Config) error {
 	p := report.Printer{W: w}
 	client := newClient(cfg)
 
@@ -39,7 +35,7 @@ func Setup(w io.Writer, cfg config.Config) error {
 	for _, name := range []string{
 		config.UpdateScript, config.ApplyScript, config.SyncScript, config.SetupScript,
 	} {
-		if err := upload(p, client, name, cfg); err != nil {
+		if err := upload(p, client, name, cfg, routes); err != nil {
 			return err
 		}
 	}
@@ -51,7 +47,7 @@ func Setup(w io.Writer, cfg config.Config) error {
 	}
 	fmt.Fprintf(w, "   %s finished\n", config.SetupScript)
 
-	return Update(w, cfg)
+	return Update(w, cfg, routes)
 }
 
 // preflight prints the environment, checks the REST API and pings the tunnel

@@ -37,6 +37,17 @@ func writeEnvFile(t *testing.T, content string) string {
 	return path
 }
 
+// routingFile is the repository configuration: the test binary does not sit next
+// to routing.yml, so the dispatcher tests point CONFIG_FILE at the real file.
+func routingFile(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "routing.yml"))
+	if err != nil {
+		t.Fatalf("routing.yml path: %v", err)
+	}
+	return path
+}
+
 func TestUnknownOption(t *testing.T) {
 	t.Setenv("ENV_FILE", writeEnvFile(t, envWithCreds))
 
@@ -154,6 +165,7 @@ func TestDispatch(t *testing.T) {
 			t.Setenv("MT_USER", tt.envUser)
 			t.Setenv("MT_PASS", tt.envPass)
 			t.Setenv("ENV_FILE", tt.envFile)
+			t.Setenv("CONFIG_FILE", routingFile(t))
 			// never let a unit test talk to the real router
 			t.Setenv("MT_HOST", closedHost(t))
 
@@ -193,6 +205,7 @@ func TestPrintRSCDoesNotTouchNetwork(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("ENV_FILE", writeEnvFile(t, envWithCreds))
+	t.Setenv("CONFIG_FILE", routingFile(t))
 	t.Setenv("MT_HOST", strings.TrimPrefix(srv.URL, "http://"))
 
 	var out bytes.Buffer
@@ -279,7 +292,27 @@ func useFakeRouter(t *testing.T, srv *httptest.Server) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("ENV_FILE", writeEnvFile(t, envWithCreds))
+	t.Setenv("CONFIG_FILE", routingFile(t))
 	t.Setenv("MT_HOST", strings.TrimPrefix(srv.URL, "http://"))
+}
+
+// Without routing.yml no mode can know what to route: fail before touching the
+// router, with the hint to copy the example file.
+func TestMissingRoutingConfig(t *testing.T) {
+	for _, key := range configEnvKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("ENV_FILE", writeEnvFile(t, envWithCreds))
+	t.Setenv("MT_HOST", closedHost(t))
+	t.Setenv("CONFIG_FILE", filepath.Join(t.TempDir(), "absent.yml"))
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--verify"}, &out, &errBuf); code != exitFailed {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitFailed, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "routing.example.yml") {
+		t.Errorf("error does not hint at routing.example.yml: %q", errBuf.String())
+	}
 }
 
 // --verify is read-only end to end: GET requests only. A passing run proves it.

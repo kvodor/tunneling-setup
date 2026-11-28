@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"miktunnel/internal/config"
+	"miktunnel/internal/routing"
 )
 
 // call is one request the fake router received.
@@ -145,6 +146,25 @@ func testConfig(rawURL string) config.Config {
 	return cfg
 }
 
+// testRouting is the routed-resource configuration of the modes tests: one
+// service with every kind of resource and one acceptance check.
+func testRouting() *routing.Config {
+	return &routing.Config{
+		Router: routing.Router{Table: "vpn", DstList: "vpn-dst", StageList: "vpn-stage"},
+		Services: []routing.Service{{
+			Name:      "test",
+			List:      "vpn-test",
+			Sources:   []string{"https://example.com/test.txt"},
+			Hosts:     []string{"test.example.com"},
+			Wildcards: []string{"*.test.example.com"},
+		}},
+		Tests: []routing.Test{{
+			Name: "test", URL: "https://example.com/robots.txt",
+			Marker: "User-agent", MinSize: 10,
+		}},
+	}
+}
+
 // The three stages must run in the bash order: push the script, start it, and only
 // then move on to the next one; the report comes last.
 func TestUpdateOrderAndOutput(t *testing.T) {
@@ -153,7 +173,7 @@ func TestUpdateOrderAndOutput(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Update(&buf, testConfig(srv.URL)); err != nil {
+	if err := Update(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Update: %v\n%s", err, buf.String())
 	}
 
@@ -197,7 +217,7 @@ func TestUpdateStage1Failure(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	err := Update(&buf, testConfig(srv.URL))
+	err := Update(&buf, testConfig(srv.URL), testRouting())
 	if !errors.Is(err, ErrFailed) {
 		t.Fatalf("Update error = %v, want ErrFailed", err)
 	}
@@ -232,7 +252,7 @@ func TestUpdateWildcardWarning(t *testing.T) {
 	defer srv.Close()
 
 	var buf bytes.Buffer
-	if err := Update(&buf, testConfig(srv.URL)); err != nil {
+	if err := Update(&buf, testConfig(srv.URL), testRouting()); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 

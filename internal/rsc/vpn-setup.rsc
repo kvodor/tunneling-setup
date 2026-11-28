@@ -4,7 +4,7 @@
 :local GW  "192.168.88.186"
 :local TBL "vpn"
 :local DST "vpn-dst"
-:local LISTS {"vpn-youtube";"vpn-instagram";"vpn-telegram";"vpn-linkedin";"vpn-extra";"vpn-dst";"vpn-stage"}
+:local LISTS {{LISTS}}
 
 :log info "vpn-setup: begin"
 
@@ -117,7 +117,7 @@
    policy=ftp,read,write,policy,test
 
 # --- 9. frequent top-up for wildcard hostnames --------------------------------
-# A wildcard entry ("*.3ds.modirum.com") cannot be pre-resolved: the router only
+# A wildcard entry ("*.example.com") cannot be pre-resolved: the router only
 # learns such a name when a LAN client asks it (the answer then sits in the DNS
 # cache). Between two daily refreshes a freshly used name would travel outside
 # the tunnel, so this light job re-reads the cache every few minutes and adds

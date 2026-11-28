@@ -15,37 +15,16 @@ import (
 	"miktunnel/internal/config"
 	"miktunnel/internal/report"
 	"miktunnel/internal/ros"
+	"miktunnel/internal/routing"
 )
 
 // userAgent is what the bash version sends (curl -A).
 const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
-// Check is one acceptance test (the arguments of bash run_test).
-type Check struct {
-	Name    string
-	URL     string
-	Marker  string
-	MinSize int
-	Codes   []string // accepted HTTP codes, nil means 200 only
-}
-
-// checks is the list from bash main_test, in the same order.
-var checks = []Check{
-	{"youtube", "https://www.youtube.com/", "youtube", 20000, nil},
-	{"googlevideo", "https://redirector.googlevideo.com/report_mapping", "", 100, nil},
-	{"instagram", "https://www.instagram.com/", "instagram", 20000, nil},
-	{"cdninstagram", "https://static.cdninstagram.com/robots.txt", "", 100, nil},
-	{"linkedin", "https://www.linkedin.com/legal/user-agreement", "linkedin", 20000, nil},
-	{"telegram", "https://telegram.org/", "telegram", 5000, nil},
-	{"tme", "https://t.me/telegram", "telegram", 2000, nil},
-	{"cardinal", "https://client.cardinaltrusted.com/", "", 100, []string{"200", "403"}},
-	{"modirum", "https://acs.3ds.modirum.com/robots.txt", "User-agent", 10, nil},
-	{"guitarpro", "https://assets-wp.guitar-pro.eu/robots.txt", "User-agent", 10, nil},
-}
-
-// Test runs the acceptance checks from this host (bash: main_test) and returns the
-// number of failed checks - that number is the exit code of the bash script too.
-func Test(w io.Writer, cfg config.Config) (int, error) {
+// Test runs the acceptance checks configured in routing.yml (tests:) from this
+// host (bash: main_test) and returns the number of failed checks - that number is
+// the exit code of the bash script too.
+func Test(w io.Writer, cfg config.Config, routes *routing.Config) (int, error) {
 	p := report.Printer{W: w}
 	client := newClient(cfg)
 
@@ -59,7 +38,7 @@ func Test(w io.Writer, cfg config.Config) (int, error) {
 	p.Hdr("Acceptance tests (https from this host)")
 
 	fails := 0
-	for _, check := range checks {
+	for _, check := range routes.Tests {
 		if !runTest(p, dst, check) {
 			fails++
 		}
@@ -97,16 +76,13 @@ func loadDST(client *ros.Client, list string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-// runTest performs one check and prints the bash line:
+// runTest performs one configured check and prints the bash line:
 //
 //	PASS https://… 200 871440 B 74.125.131.198 in vpn-dst marker ok
-func runTest(p report.Printer, dst []netip.Prefix, check Check) bool {
+func runTest(p report.Printer, dst []netip.Prefix, check routing.Test) bool {
 	code, size, ip, body := fetch(check.URL)
 
-	codes := check.Codes
-	if len(codes) == 0 {
-		codes = []string{"200"}
-	}
+	codes := check.AcceptedCodes()
 	var reasons []string
 
 	codeOK := false

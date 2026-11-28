@@ -5,7 +5,7 @@
 :foreach r in=[/ip firewall raw    find where comment~"vpn-tunnel:"] do={ /ip firewall raw    remove $r; :set n ($n + 1) }
 :foreach r in=[/ip firewall filter find where comment~"vpn-tunnel:"] do={ /ip firewall filter remove $r; :set n ($n + 1) }
 :log info ("vpn-cleanup: removed " . $n . " firewall rules")
-:foreach l in={"vpn-stage";"vpn-dst";"vpn-youtube";"vpn-instagram";"vpn-telegram";"vpn-linkedin";"vpn-extra";"toVPN";"toVPN-Telegram";"vpn-test-list";"p2-stage";"p3-list";"p3rest"} do={
+:foreach l in={{CLEANUP_LISTS}} do={
   :local e [/ip firewall address-list find where list=$l]
   :if ([:len $e] > 0) do={
     /ip firewall address-list remove $e
