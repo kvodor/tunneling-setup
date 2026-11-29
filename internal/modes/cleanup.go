@@ -33,7 +33,7 @@ func Cleanup(w io.Writer, cfg config.Config, routes *routing.Config) error {
 	fmt.Fprintln(w, "   router objects removed")
 
 	for _, name := range []string{
-		config.UpdateScript, config.ApplyScript, config.SyncScript,
+		config.UpdateScript, config.ApplyScript, config.DstScript, config.SyncScript,
 		config.SetupScript, config.CleanupScript,
 	} {
 		id, err := client.ScriptID(name)

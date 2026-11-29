@@ -107,13 +107,25 @@ func TestRenderResourceArrays(t *testing.T) {
 		{
 			"vpn-ips-update",
 			[]string{
+				`:local LISTS {"vpn-first";"vpn-second"}`,
 				`:local SRCS {"vpn-first|https://example.com/first.txt";"vpn-second|https://example.com/second.txt"}`,
 				`:local HOSTS {"vpn-first|first.example.com";"vpn-first|*.first.example.com";"vpn-second|second.example.com"}`,
+				`:local FAILED ";"`,
 			},
 		},
 		{
 			"vpn-ips-apply",
-			[]string{`:foreach l in={"vpn-first";"vpn-second"} do={`},
+			[]string{
+				`:local LISTS {"vpn-first";"vpn-second"}`,
+				`:foreach e in=[/ip firewall address-list find where comment~"AUTO:"] do={`,
+			},
+		},
+		{
+			"vpn-dst-build",
+			[]string{
+				`:local LISTS {"vpn-first";"vpn-second"}`,
+				`comment="AUTO:vpn-dst"`,
+			},
 		},
 		{
 			"vpn-host-sync",
@@ -121,7 +133,10 @@ func TestRenderResourceArrays(t *testing.T) {
 		},
 		{
 			"vpn-cleanup",
-			[]string{`"vpn-first";"vpn-second";"vpn-dst";"vpn-stage";"toVPN"`},
+			[]string{
+				`"vpn-first";"vpn-second";"vpn-dst";"vpn-stage";"toVPN"`,
+				`:local stale [/ip firewall address-list find where comment~"AUTO:"]`,
+			},
 		},
 	}
 

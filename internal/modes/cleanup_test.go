@@ -31,6 +31,7 @@ func TestCleanupOrderAndOutput(t *testing.T) {
 		"POST /rest/system/script/run",
 		"DELETE /rest/system/script/*vpn-ips-update",
 		"DELETE /rest/system/script/*vpn-ips-apply",
+		"DELETE /rest/system/script/*vpn-dst-build",
 		"DELETE /rest/system/script/*vpn-host-sync",
 		"DELETE /rest/system/script/*vpn-setup",
 		"DELETE /rest/system/script/*vpn-cleanup",
@@ -53,7 +54,7 @@ func TestCleanupOrderAndOutput(t *testing.T) {
 	}
 }
 
-// The dry run of --cleanup plans the same seven requests and sends none.
+// The dry run of --cleanup plans the same eight requests and sends none.
 func TestCleanupDryRun(t *testing.T) {
 	fake := &routerFake{}
 	srv := httptest.NewServer(fake.handler())
@@ -68,8 +69,8 @@ func TestCleanupDryRun(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(plan.String()), "\n")
-	if len(lines) != 7 {
-		t.Fatalf("planned %d request(s), want 7:\n%s", len(lines), plan.String())
+	if len(lines) != 8 {
+		t.Fatalf("planned %d request(s), want 8:\n%s", len(lines), plan.String())
 	}
 	if got := writeCalls(fake.snapshot()); len(got) != 0 {
 		t.Errorf("the dry run sent %d write request(s): %v", len(got), got)
@@ -96,7 +97,7 @@ func TestCleanupSkipsMissingScript(t *testing.T) {
 			deletes++
 		}
 	}
-	if deletes != 4 {
-		t.Errorf("%d DELETE request(s), want 4", deletes)
+	if deletes != 5 {
+		t.Errorf("%d DELETE request(s), want 5", deletes)
 	}
 }

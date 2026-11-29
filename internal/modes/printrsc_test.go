@@ -22,10 +22,10 @@ func TestPrintRSCLayout(t *testing.T) {
 	}
 	out := buf.String()
 
-	if n := strings.Count(out, "########## "); n != 4 {
-		t.Errorf("section headers = %d, want 4", n)
+	if n := strings.Count(out, "########## "); n != 5 {
+		t.Errorf("section headers = %d, want 5", n)
 	}
-	for _, name := range []string{"vpn-setup", "vpn-ips-update", "vpn-ips-apply", "vpn-host-sync"} {
+	for _, name := range []string{"vpn-setup", "vpn-ips-update", "vpn-ips-apply", "vpn-dst-build", "vpn-host-sync"} {
 		if !strings.Contains(out, "########## "+name+" (RouterOS) ##########\n") {
 			t.Errorf("header for %s missing", name)
 		}

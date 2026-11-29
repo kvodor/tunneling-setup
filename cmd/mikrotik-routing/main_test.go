@@ -342,8 +342,8 @@ func TestDryRunPlansAndDoesNotWrite(t *testing.T) {
 		args []string
 		want int
 	}{
-		{"--update --dry-run", []string{"--update", "--dry-run"}, 6}, // 3 x (push + run)
-		{"--dry-run --update", []string{"--dry-run", "--update"}, 6},
+		{"--update --dry-run", []string{"--update", "--dry-run"}, 8}, // 4 x (push + run)
+		{"--dry-run --update", []string{"--dry-run", "--update"}, 8},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestDryRunPlansAndDoesNotWrite(t *testing.T) {
 					t.Errorf("plan line without digest: %q", line)
 				}
 			}
-			if !strings.Contains(errBuf.String(), "dry run - 6 request(s) planned, nothing was sent") {
+			if !strings.Contains(errBuf.String(), "dry run - 8 request(s) planned, nothing was sent") {
 				t.Errorf("summary missing: %q", errBuf.String())
 			}
 		})

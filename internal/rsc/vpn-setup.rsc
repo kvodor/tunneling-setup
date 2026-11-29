@@ -30,6 +30,14 @@
     :log info ("vpn-setup: removed legacy address-list " . $l . " (" . [:len $e] . " entries)")
   }
 }
+# Entries of lists that routing.yml no longer defines (a service removed from the
+# configuration, a renamed list) are ours as well: the managed lists above are
+# already empty, so everything left with an AUTO: comment is stale.
+:local stale [/ip firewall address-list find where comment~"AUTO:"]
+:if ([:len $stale] > 0) do={
+  /ip firewall address-list remove $stale
+  :log info ("vpn-setup: removed " . [:len $stale] . " stale AUTO entries of lists not in routing.yml")
+}
 :if ([:len [/system scheduler find where name="update-vpn-ips"]] > 0) do={
   /system scheduler remove [find where name="update-vpn-ips"]
   :log info "vpn-setup: removed legacy scheduler update-vpn-ips"
@@ -112,7 +120,7 @@
   /system scheduler remove [find where name="vpn-ips-update"]
 }
 /system scheduler add name="vpn-ips-update" interval=1d start-time=04:30:00 \
-   on-event="/system script run vpn-ips-update; /system script run vpn-ips-apply" \
+   on-event="/system script run vpn-ips-update; /system script run vpn-ips-apply; /system script run vpn-dst-build" \
    comment="vpn-tunnel: daily refresh of VPN destination IP lists" \
    policy=ftp,read,write,policy,test
 

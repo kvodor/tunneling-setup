@@ -33,7 +33,7 @@ func Setup(w io.Writer, cfg config.Config, routes *routing.Config) error {
 
 	p.Hdr("Push RouterOS scripts")
 	for _, name := range []string{
-		config.UpdateScript, config.ApplyScript, config.SyncScript, config.SetupScript,
+		config.UpdateScript, config.ApplyScript, config.DstScript, config.SyncScript, config.SetupScript,
 	} {
 		if err := upload(p, client, name, cfg, routes); err != nil {
 			return err

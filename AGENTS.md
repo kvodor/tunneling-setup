@@ -13,7 +13,7 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 | `cmd/mikrotik-routing/` | точка входа: режимы, `--dry-run`, справка, коды возврата |
 | `internal/config/` | чтение `.env` (CR-strip, значения по умолчанию), фиксированные имена объектов |
 | `internal/ros/` | REST-клиент: Basic auth, таймауты, `PUT`/`PATCH`/`POST /system/script/run`/`DELETE` |
-| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры `.env` — при заливке |
+| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры `.env` — при заливке |
 | `internal/report/` | отчёт `--verify`/`--update` (таблица, маршрут, правила, скрипты, списки, лог) |
 | `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
 | `internal/modes/ping_unix.go`, `ping_windows.go` | платформенные флаги `ping`: POSIX `-c/-W`, Windows `-n/-w` |
@@ -25,7 +25,7 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 | `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над бинарём (`--update` / `--verify` / `--test`) |
 | `build-windows.ps1` | сборка нативного Windows-бинаря `mikrotik-routing.exe` |
 | `README.md` | полная документация: схема, команды, тесты, диагностика, история |
-| `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения (режимы, `vpn-setup`, две стадии обновления списков, `vpn-host-sync`, тесты, `cleanup`) |
+| `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения (режимы, `vpn-setup`, стадии обновления списков, `vpn-host-sync`, тесты, `cleanup`) |
 
 ## Обязательная проверка перед сдачей задачи
 
@@ -41,12 +41,12 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 
 * `--verify`: строка `env file: ...`, таблица `vpn` с `fib`, default `0.0.0.0/0 via 192.168.88.186
   active=true`, 1 mangle + 2 raw + 1 filter с тегом `vpn-tunnel:`, 0 маршрутов через 192.168.88.186
-  в main, `vpn-dst` ~208 записей (`vpn-x` 28 — 14 префиксов AS13414/AS35995 и 14 адресов
-  Cloudflare/Fastly; `vpn-extra` 8 — два anycast-адреса `client.cardinaltrusted.com`,
-  четыре ACS-адреса Modirum и два anycast-адреса CDN Guitar Pro), четыре скрипта `vpn-setup` /
-  `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`, два планировщика: `vpn-ips-update` (запускает обе
-  стадии обновления, `start=04:30:00 interval=1d`) и `vpn-host-sync` (`interval=5m`, добор wildcard-имён),
-  на роутере нет файлов `vpn-*`.
+  в main, `vpn-dst` ~201 запись (`vpn-x` ~22 — префиксы AS13414/AS35995 и адреса Cloudflare/Fastly
+  только тех имён, что перечислены в `routing.yml`; `vpn-extra` 8 — два anycast-адреса
+  `client.cardinaltrusted.com`, четыре ACS-адреса Modirum и два anycast-адреса CDN Guitar Pro),
+  пять скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync`,
+  два планировщика: `vpn-ips-update` (запускает три стадии обновления, `start=04:30:00 interval=1d`)
+  и `vpn-host-sync` (`interval=5m`, добор wildcard-имён), на роутере нет файлов `vpn-*`.
 * `--test`: 11 из 11 `PASS` (для `client.cardinaltrusted.com` ожидаемый код `403` — так Cloudflare
   отвечает на простой GET; для `acs.3ds.modirum.com` тест идёт на `/robots.txt` и ожидает `200`,
   потому что «корень» ACS сбрасывает простой GET в `000`; для Guitar Pro — тоже `/robots.txt`
@@ -64,7 +64,10 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
    `RouterOS credentials are not set` (код 2). В выводе пароль маскирован (`password ***`).
 2. **Идемпотентность.** Конфигурация на роутере ставится RouterOS-скриптом, который сначала снимает
    свои прошлые объекты: всё создаваемое помечается комментарием с тегом `vpn-tunnel:`, записи
-   списков — `AUTO:<list>`. Ручные правила и записи не трогаются.
+   списков — `AUTO:<list>`. Ручные правила и записи не трогаются. При обновлении `routing.yml` —
+   единственный источник истины: список, для которого стейджинг завершился без ошибок, пересобирается
+   целиком (адрес, переставший выводиться из конфигурации, уходит из туннеля), записи списков, которых
+   в `routing.yml` больше нет, удаляются, а `vpn-dst` собирается заново из списков сервисов.
 3. **Маршрутизируемые ресурсы — только в `routing.yml`.** Списки, источники, домены, wildcard-зоны
    и приёмочные проверки берутся оттуда при каждом запуске; в `internal/rsc/*.rsc` на их месте
    стоят подстановки (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`, ...). Логика скриптов
@@ -131,7 +134,23 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   в оба скрипта (`HOSTS` и `WILD`) — дублировать их в коде не нужно.
 * **`vpn-host-sync`** (`interval=5m`, `SYNC_INTERVAL` в `.env`) — лёгкий добор wildcard-имён из кэша DNS
   между ночными обновлениями: только `add`, без чистки; если добавлять нечего — молчит. Чистка
-  устаревших адресов остаётся за `vpn-ips-apply`, который пересобирает списки целиком.
+  устаревших адресов остаётся за `vpn-ips-apply`, который пересобирает список целиком.
+* **Списки собираются строго по `routing.yml`.** A-запись из кэша DNS стейджится, только если её имя
+  равно имени из `hosts`, является CNAME-целью такого имени (до двух переходов: Cloudflare
+  `<хост>.cdn.cloudflare.net`, Akamai `<хост>.edgekey.net` → `e*.akamaiedge.net`) или входит в
+  wildcard-зону. Поиск «по вхождению» убран: он затягивал чужие домены (`t.co` ловил
+  `avatars.githubusercontent.com` и `quizlet.com`, оба заканчиваются на `t.com`), из-за чего хост
+  продолжал ходить через туннель после удаления из конфигурации.
+* **Неполный стейджинг отбрасывается.** Если у списка упал источник или не разрешилось имя,
+  `vpn-ips-update` удаляет записи этого списка из `vpn-stage` (лог
+  `<list> is incomplete - its live list keeps the previous entries`), и `vpn-ips-apply` оставляет
+  живой список нетронутым — сетевой сбой больше не сокращает списки.
+* **`find where address=…` и `get <id> …` на RB2011 дорогие** (~1 с на запрос по адресу, `get` по
+  каждой записи ещё дороже: проход по 400 AUTO-записям занимал ~15 с и валил стадию 2 в лимит 60 с).
+  Поэтому в скриптах нет проверок по адресу в циклах: дубликаты определяются по ошибке `add`, а
+  осиротевшие списки — по сравнению числа AUTO-записей с суммой известных. Пара `(list, address)` в
+  address-list уникальна (даже с разными комментариями), так что «маркерные» записи-метки в
+  `vpn-stage` невозможны.
 * **RouterOS не понимает `#`-комментарий в конце строки кода** — только отдельной строкой, иначе
   `expected end of command (line N column M)` и REST-запуск скрипта падает целиком.
 * **`/32` в address-list хранится без маски:** `address=1.2.3.4/32` нормализуется в `1.2.3.4`, поэтому
@@ -139,8 +158,10 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   адресу без маски (или пробовать оба варианта, как в `vpn-host-sync`).
 * **REST-запуск скрипта обрывается на 60-й секунде.** `POST /system/script/run` держит соединение до
   конца скрипта, но ровно через 60 с отвечает `{"detail":"Session closed","error":400}` и **убивает
-  скрипт** на середине. Поэтому обновление разделено на две стадии (`vpn-ips-update` стейджит,
-  `vpn-ips-apply` применяет) и `--update` делает два REST-вызова; у планировщика такого лимита нет.
+  скрипт** на середине. Поэтому обновление разделено на три стадии (`vpn-ips-update` стейджит,
+  `vpn-ips-apply` пересобирает списки сервисов, `vpn-dst-build` пересобирает `vpn-dst`) и `--update`
+  делает три REST-вызова (плюс четвёртый на `vpn-host-sync`); у планировщика такого лимита нет.
+  На загруженном RB2011 стадии занимают ~35-40 / ~25-30 / ~10-15 с.
 * `:resolve` отдаёт только **первую** A-запись, а у Cloudflare-имён их две и порядок ответа меняется
   от запроса к запросу. Поэтому после резолва скрипт один раз перебирает **A-записи** кэша DNS
   (`find where type="A"`; фильтр по `name` в этом меню молча игнорируется) и стейджит все адреса
@@ -149,8 +170,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   после записи — `404`; у скрипта есть повторная попытка по имени (в выводе `first start failed, retry succeeded`).
 * Параметры из `.env` и маршрутизируемые ресурсы из `routing.yml` подставляются в шаблоны
   `internal/rsc` при каждом запуске — дублировать их в `.rsc` не нужно.
-* `--print-rsc` печатает готовые тексты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-host-sync`
-  (роутер не затрагивается) — удобно для проверки правок без риска:
+* `--print-rsc` печатает готовые тексты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` /
+  `vpn-dst-build` / `vpn-host-sync` (роутер не затрагивается) — удобно для проверки правок без риска:
   `ENV_FILE=<тестовый .env> ./mikrotik-routing --print-rsc`.
 * **Логика RouterOS-скриптов живёт в одном месте** — `internal/rsc/*.rsc` (шаблоны встраиваются в
   бинарь; правка логики требует пересборки). Ресурсы в шаблонах не хранятся: добавление хоста или
@@ -162,6 +183,11 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
   (`list`, `sources`, `hosts`, `wildcards`) и, если нужно, проверку в `tests`; затем
   `--print-config` → `--print-rsc` → `--setup`/`--update`. Код и `.rsc` не трогаются, пересборка не
   нужна (пошагово в README, раздел «Как добавить ресурс или свой IP»).
+* **Убрать сервис / хост / зону:** удалить из `routing.yml` и запустить `--update` — списки
+  пересобираются по конфигурации, записи удалённых имён и целых списков уходят (в логе
+  `vpn-ips-apply: removed N stale entries of list(s) not in routing.yml`). `--setup` не нужен.
+  Хост, входящий в оставшуюся wildcard-зону, продолжит маршрутизироваться — это записано в
+  конфигурации (зона = все имена в ней), убирать надо и зону.
 * **Сменить время обновления:** `SCHED_TIME` в `.env` → полный `--setup`.
 * **Сменить частоту добора wildcard-имён:** `SYNC_INTERVAL` в `.env` (по умолчанию `5m`) → `--setup`.
 * **Постоянный собственный IP:** отдельный список + свои mangle/raw-правила (рецепт в README) — тогда

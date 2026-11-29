@@ -179,6 +179,7 @@ func TestUpdateOrderAndOutput(t *testing.T) {
 
 	wantSeq := "push:vpn-ips-update,run:vpn-ips-update," +
 		"push:vpn-ips-apply,run:vpn-ips-apply," +
+		"push:vpn-dst-build,run:vpn-dst-build," +
 		"push:vpn-host-sync,run:vpn-host-sync"
 	if got := strings.Join(sequence(fake.snapshot()), ","); got != wantSeq {
 		t.Errorf("operation sequence = %s, want %s", got, wantSeq)
@@ -188,9 +189,11 @@ func TestUpdateOrderAndOutput(t *testing.T) {
 	for _, want := range []string{
 		"== Refresh IP lists (vpn-ips-update) ==",
 		"  RouterOS script 'vpn-ips-update' updated\n",
-		"   stage 1/2 vpn-ips-update finished in ",
+		"   stage 1/3 vpn-ips-update finished in ",
 		"  RouterOS script 'vpn-ips-apply' updated\n",
-		"   stage 2/2 vpn-ips-apply finished in ",
+		"   stage 2/3 vpn-ips-apply finished in ",
+		"  RouterOS script 'vpn-dst-build' updated\n",
+		"   stage 3/3 vpn-dst-build finished in ",
 		"  RouterOS script 'vpn-host-sync' updated\n",
 		"   vpn-host-sync finished in ",
 		"== Address lists ==",

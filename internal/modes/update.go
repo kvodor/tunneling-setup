@@ -22,9 +22,9 @@ var ErrFailed = errors.New("mode failed")
 //
 // The refresh runs in stages on purpose: the router kills a script started through
 // the REST API after 60 seconds ('Session closed'), so "collect into the staging
-// list", "swap the staging list into the live lists" and "top up the wildcard
-// names" are three separate REST calls. Each script is re-uploaded right before
-// it is started, exactly like bash does.
+// list", "swap the staging list into the service lists", "rebuild the union list"
+// and "top up the wildcard names" are four separate REST calls. Each script is
+// re-uploaded right before it is started, exactly like bash does.
 func Update(w io.Writer, cfg config.Config, routes *routing.Config) error {
 	p := report.Printer{W: w}
 	client := newClient(cfg)
@@ -40,7 +40,7 @@ func Update(w io.Writer, cfg config.Config, routes *routing.Config) error {
 		p.Warn("if this followed --setup the lists are empty now - run --update again")
 		return ErrFailed
 	}
-	fmt.Fprintf(w, "   stage 1/2 %s finished in %ds\n", config.UpdateScript, elapsed(t0))
+	fmt.Fprintf(w, "   stage 1/3 %s finished in %ds\n", config.UpdateScript, elapsed(t0))
 
 	t1 := time.Now()
 	if err := upload(p, client, config.ApplyScript, cfg, routes); err != nil {
@@ -50,19 +50,29 @@ func Update(w io.Writer, cfg config.Config, routes *routing.Config) error {
 		p.Err("staged IP lists NOT applied - see the error above")
 		return ErrFailed
 	}
-	fmt.Fprintf(w, "   stage 2/2 %s finished in %ds\n", config.ApplyScript, elapsed(t1))
+	fmt.Fprintf(w, "   stage 2/3 %s finished in %ds\n", config.ApplyScript, elapsed(t1))
+
+	t2 := time.Now()
+	if err := upload(p, client, config.DstScript, cfg, routes); err != nil {
+		return err
+	}
+	if err := start(p, client, config.DstScript); err != nil {
+		p.Err("union list %s NOT rebuilt - see the error above", cfg.DstList)
+		return ErrFailed
+	}
+	fmt.Fprintf(w, "   stage 3/3 %s finished in %ds\n", config.DstScript, elapsed(t2))
 
 	// The wildcard top-up is best effort: the lists themselves are up to date at
 	// this point, so a failure only produces a warning - and the exit code stays 0,
 	// exactly like in bash.
-	t2 := time.Now()
+	t3 := time.Now()
 	if err := upload(p, client, config.SyncScript, cfg, routes); err != nil {
 		return err
 	}
 	if err := start(p, client, config.SyncScript); err != nil {
 		p.Warn("wildcard hostnames NOT synced (the IP lists themselves are up to date)")
 	} else {
-		fmt.Fprintf(w, "   %s finished in %ds\n", config.SyncScript, elapsed(t2))
+		fmt.Fprintf(w, "   %s finished in %ds\n", config.SyncScript, elapsed(t3))
 	}
 
 	if err := p.Lists(client, reportLists(cfg, routes)); err != nil {

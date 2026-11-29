@@ -20,12 +20,13 @@ REST-транспорт, режимы) и встроенные шаблоны Ro
 - [4. `vpn-setup` — конфигурация на роутере](#4-vpn-setup--конфигурация-на-роутере)
 - [5. `vpn-ips-update` — стадия 1](#5-vpn-ips-update--стадия-1-стейджинг)
 - [6. `vpn-ips-apply` — стадия 2](#6-vpn-ips-apply--стадия-2-применение)
-- [7. `vpn-host-sync` — добор wildcard-имён](#7-vpn-host-sync--добор-wildcard-имён)
-- [8. `--test`: приёмочные тесты](#8---test-приёмочные-тесты)
-- [9. `--cleanup`: снос конфигурации](#9---cleanup-снос-конфигурации)
-- [10. Последовательность REST-вызовов при `--setup`](#10-последовательность-rest-вызовов-при---setup)
-- [11. Карта кода](#11-карта-кода)
-- [12. Что важно помнить о потоке](#12-что-важно-помнить-о-потоке)
+- [7. `vpn-dst-build` — стадия 3](#7-vpn-dst-build--стадия-3-объединяющий-список)
+- [8. `vpn-host-sync` — добор wildcard-имён](#8-vpn-host-sync--добор-wildcard-имён)
+- [9. `--test`: приёмочные тесты](#9---test-приёмочные-тесты)
+- [10. `--cleanup`: снос конфигурации](#10---cleanup-снос-конфигурации)
+- [11. Последовательность REST-вызовов при `--setup`](#11-последовательность-rest-вызовов-при---setup)
+- [12. Карта кода](#12-карта-кода)
+- [13. Что важно помнить о потоке](#13-что-важно-помнить-о-потоке)
 
 ---
 
@@ -50,11 +51,11 @@ flowchart LR
 
 1. **Сеть к роутеру — только REST** (`GET/PUT/PATCH/POST/DELETE` на `http://192.168.88.1/rest/...`),
    ssh не нужен. Ошибки RouterOS-скрипта приходят **в теле HTTP-ответа**, а не в `/log` роутера.
-2. **Логика на роутере, а не в Go.** Бинарь заливает четыре RouterOS-скрипта и запускает их; всё, что
+2. **Логика на роутере, а не в Go.** Бинарь заливает пять RouterOS-скриптов и запускает их; всё, что
    меняет конфигурацию, делает `vpn-setup`, всё, что наполняет списки, — `vpn-ips-update` +
-   `vpn-ips-apply` (+ `vpn-host-sync`).
+   `vpn-ips-apply` + `vpn-dst-build` (+ `vpn-host-sync`).
 3. **Один REST-запуск ≤ 60 с.** Роутер через минуту отвечает `Session closed` и убивает скрипт,
-   поэтому обновление списков разделено на две стадии, а у планировщика (без REST-сессии) лимита нет.
+   поэтому обновление списков разделено на три стадии, а у планировщика (без REST-сессии) лимита нет.
 
 ---
 
@@ -70,9 +71,9 @@ flowchart TD
     C -->|"нет"| E["ENV_FOUND=no,<br/>работают значения по умолчанию"]
     D --> F["параметры стенда из .env:<br/>MIKROTIK, MT_USER, MT_PASS, LAN_SUBNET, TUNNEL_GW,<br/>TABLE, DST_LIST, STAGE_LIST, SCHED_TIME, SYNC_INTERVAL"]
     E --> F
-    F --> G["фиксированные имена объектов:<br/>vpn-setup, vpn-ips-update, vpn-ips-apply, vpn-host-sync,<br/>TAG = vpn-tunnel:"]
+    F --> G["фиксированные имена объектов:<br/>vpn-setup, vpn-ips-update, vpn-ips-apply, vpn-dst-build,<br/>vpn-host-sync, vpn-cleanup, TAG = vpn-tunnel:"]
     G --> H["REST = http://MIKROTIK/rest<br/>WORK = mktemp -d, trap rm -rf на EXIT"]
-    H --> I["heredoc: четыре текста RouterOS-скриптов в WORK<br/>vpn-setup.rsc, vpn-ips-update.rsc,<br/>vpn-ips-apply.rsc, vpn-host-sync.rsc"]
+    H --> I["heredoc: пять текстов RouterOS-скриптов в WORK<br/>vpn-setup.rsc, vpn-ips-update.rsc, vpn-ips-apply.rsc,<br/>vpn-dst-build.rsc, vpn-host-sync.rsc"]
     I --> J["sync_params: sed подставляет параметры .env<br/>в тексты .rsc — дублировать их в .rsc не нужно"]
     J --> K{"ARG — первый аргумент, по умолчанию --setup"}
     K -->|"--setup, --all, пусто"| M1["main_setup"]
@@ -80,7 +81,7 @@ flowchart TD
     K -->|"--verify"| M3["main_verify"]
     K -->|"--test"| M4["main_test"]
     K -->|"--cleanup"| M5["main_cleanup"]
-    K -->|"--print-rsc"| M6["print_rsc: печать четырёх текстов,<br/>роутер не затрагивается"]
+    K -->|"--print-rsc"| M6["print_rsc: печать пяти текстов,<br/>роутер не затрагивается"]
     K -->|"-h, --help, help"| M7["usage: блок Usage из шапки файла"]
     K -->|"иное"| M8["c_err unknown option, usage, exit 2"]
 ```
@@ -106,7 +107,7 @@ flowchart TD
     C --> D{"REST отвечает"}
     D -->|"нет"| D1["c_err cannot talk to RouterOS REST API<br/>exit 1 — проверять MT_HOST/MT_USER/MT_PASS"]
     D -->|"да"| E["ping -c1 -W2 TUNNEL_GW<br/>молчит — только c_warn, работа продолжается"]
-    E --> F["push_script x4:<br/>vpn-ips-update, vpn-ips-apply, vpn-host-sync, vpn-setup"]
+    E --> F["push_script x5:<br/>vpn-ips-update, vpn-ips-apply, vpn-dst-build,<br/>vpn-host-sync, vpn-setup"]
     F --> G{"script_id находит скрипт по имени"}
     G -->|"есть"| G1["PATCH /system/script/ID<br/>RouterOS script updated"]
     G -->|"нет"| G2["PUT /system/script<br/>RouterOS script created"]
@@ -144,22 +145,25 @@ flowchart TD
     A(["main_update"]) --> B["push_script vpn-ips-update + run_script<br/>стадия 1: сбор в vpn-stage"]
     B --> C{"успех"}
     C -->|"нет"| C1["c_err IP lists NOT staged<br/>c_warn: если это был --setup, списки пусты,<br/>повторить --update — return 1"]
-    C -->|"да"| D["push_script vpn-ips-apply + run_script<br/>стадия 2: замена AUTO-записей в живых списках"]
+    C -->|"да"| D["push_script vpn-ips-apply + run_script<br/>стадия 2: пересборка списков сервисов<br/>и удаление записей удалённых списков"]
     D --> E{"успех"}
     E -->|"нет"| E1["c_err staged IP lists NOT applied — return 1"]
-    E -->|"да"| F["push_script vpn-host-sync + run_script<br/>добор wildcard-имён из кэша DNS"]
+    E -->|"да"| D2["push_script vpn-dst-build + run_script<br/>стадия 3: пересборка объединяющего vpn-dst"]
+    D2 --> E2{"успех"}
+    E2 -->|"нет"| E3["c_err union list vpn-dst NOT rebuilt — return 1"]
+    E2 -->|"да"| F["push_script vpn-host-sync + run_script<br/>добор wildcard-имён из кэша DNS"]
     F --> G{"успех"}
     G -->|"нет"| G1["c_warn wildcard hostnames NOT synced<br/>не фатально: списки уже обновлены"]
-    G -->|"да"| G2["лог времени: stage 1/2 в Ns, stage 2/2 в Ns"]
+    G -->|"да"| G2["лог времени: stage 1/3, 2/3, 3/3"]
     G1 --> H["show_lists + show_log_tail"]
     G2 --> H
 ```
 
 * Скрипты перезаливаются (`push_script`) перед каждым запуском — на роутере всегда та версия
   текста, что лежит в этом файле, даже если роутер отставал.
-* Два REST-вызова на стадии 1 и 2 — не оптимизация, а требование: 60-секундный лимит REST-сессии.
-  Планировщик запускает обе стадии одной строкой через `;` и в лимит не упирается.
-* Стадия 3 (`vpn-host-sync`) здесь обычно не находит ничего: сразу после полного обновления
+* Четыре REST-вызова — не оптимизация, а требование: 60-секундный лимит REST-сессии. Планировщик
+  запускает три стадии одной строкой через `;` и в лимит не упирается.
+* Стадия 4 (`vpn-host-sync`) здесь обычно не находит ничего: сразу после полного обновления
   wildcard-адреса уже в списках. Её настоящая работа — между ночными обновлениями.
 
 ---
@@ -169,13 +173,13 @@ flowchart TD
 Первый RouterOS-скрипт: полностью идемпотентный. Каждый запуск начинается со снятия своих прошлых
 объектов (всё помечено комментарием с тегом `vpn-tunnel:`) и легаси предыдущего подхода, а потом
 создаёт конфигурацию заново. Списки адресов он только создаёт пустыми — наполняет их
-`vpn-ips-update` / `vpn-ips-apply`.
+`vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build`.
 
 ```mermaid
 flowchart TD
     A(["vpn-setup на роутере"]) --> S1["1. легаси-маршруты: remove /ip route,<br/>где gateway = GW и routing-table = main"]
     S1 --> S2["2. очистка управляемых списков:<br/>LISTS из routing.yml (list всех сервисов<br/>+ vpn-dst + vpn-stage)"]
-    S2 --> S3["2b. легаси: списки toVPN, toVPN-Telegram, vpn-test-list,<br/>scheduler и script update-vpn-ips, файлы update-vpn-ips"]
+    S2 --> S3["2b. легаси: списки toVPN, toVPN-Telegram, vpn-test-list,<br/>scheduler и script update-vpn-ips, файлы update-vpn-ips,<br/>плюс все записи AUTO:* в списках, которых нет в routing.yml"]
     S3 --> S4["3. снять свои правила: mangle, raw, filter<br/>с комментарием vpn-tunnel:<br/>плюс правила по dst-address-list=vpn-test-list"]
     S4 --> S5["4. таблица маршрутизации: убрать маршруты из TBL,<br/>удалить TBL и создать заново add name=TBL fib<br/>при ошибке — add name=TBL без флага,<br/>занятую таблицу оставить с c_warn"]
     S5 --> S6["4b. /ip route add 0.0.0.0/0 gateway=GW routing-table=TBL<br/>comment = vpn-tunnel: default via RaspberryPi"]
@@ -183,7 +187,7 @@ flowchart TD
     S7 --> S8["6. raw notrack: LAN -> DST<br/>comment = notrack outbound to RaspberryPi"]
     S8 --> S9["6b. raw notrack: DST -> LAN<br/>comment = notrack replies from RaspberryPi"]
     S9 --> S10["7. filter forward accept<br/>connection-state=established,related,untracked<br/>place-before первого правила forward"]
-    S10 --> S11["8. scheduler vpn-ips-update:<br/>interval=1d, start-time=SCHED_TIME,<br/>on-event = run vpn-ips-update плюс run vpn-ips-apply"]
+    S10 --> S11["8. scheduler vpn-ips-update:<br/>interval=1d, start-time=SCHED_TIME,<br/>on-event = run vpn-ips-update, run vpn-ips-apply,<br/>run vpn-dst-build"]
     S11 --> S12["9. scheduler vpn-host-sync:<br/>interval=SYNC_INTERVAL, on-event = run vpn-host-sync"]
     S12 --> S13(["log vpn-setup: done"])
 ```
@@ -196,7 +200,7 @@ flowchart TD
 | 5–6 | Маркировка + отдельная таблица вместо 172 статических маршрутов в `main`: у `/routing rule` в 7.23 нет `dst-address-list`. |
 | 6, 6b | Путь асимметричный (RPi отвечает клиентам напрямую), без `notrack` в обе стороны `forward drop invalid` режет ACK-и клиентов; fasttrack к notrack-трафику не применяется. |
 | 7 | `untracked`-соединения должны проходить `forward`, правило ставится первым; если `place-before` не удался — правило добавляется в конец и пишется `c_warn`. |
-| 8, 9 | Планировщик запускает **обе** стадии обновления; лимита 60 с у него нет. |
+| 8, 9 | Планировщик запускает **три** стадии обновления; лимита 60 с у него нет. |
 
 ---
 
@@ -224,27 +228,36 @@ flowchart TD
     D3 --> D4{"получилось"}
     D4 -->|"нет"| D5["FAIL = FAIL + 1, log warning cannot resolve"]
     D4 -->|"да"| D6["add vpn-stage address=IP/32 comment=имя списка"]
-    D2 --> E["скан /ip dns cache where type=A"]
+    D2 --> E["скан /ip dns cache where type=A<br/>(один проход: словарь NAMES, словарь ALIAS по CNAME, суффиксы зон)"]
     D5 --> E
     D6 --> E
-    E --> E1["обычное имя: имя из кэша СОДЕРЖИТ шаблон<br/>шаблон зоны: имя из кэша заканчивается на .зона<br/>сравнение хвоста через :pick"]
+    E --> E1["имя из кэша ТОЧНО равно имени из hosts / CNAME-цели<br/>(до двух переходов) / заканчивается на .зона<br/>сравнение хвоста через :pick"]
     E1 --> E2["совпало — add vpn-stage address=data/32 comment=имя списка<br/>дубликаты молча пропускаются"]
-    E2 --> F(["log: staged N entries, failed sources: FAIL<br/>применение — задача vpn-ips-apply"])
+    E2 --> F{"у списка были сбои загрузки/резолва"}
+    F -->|"да"| F1["удалить его записи из vpn-stage (list is incomplete):<br/>живой список остаётся нетронутым"]
+    F -->|"нет"| F2["list staged completely"]
+    F1 --> G(["log: staged N entries, failed sources/hosts: FAIL<br/>применение — задача vpn-ips-apply"])
+    F2 --> G
 ```
 
 * Почему `:resolve` мало: он отдаёт только **первую** A-запись, а у Cloudflare-имён их две и порядок
-  меняется. Проход по кэшу DNS добирает все адреса, включая CNAME-цель `<хост>.cdn.cloudflare.net`.
+  меняется. Проход по кэшу DNS добирает все адреса, включая CNAME-цель (`<хост>.cdn.cloudflare.net`
+  у Cloudflare, `<хост>.edgekey.net` → `e*.akamaiedge.net` у Akamai).
 * Почему проход по кэшу нужен ещё и для wildcard-зон: имя попадает в кэш только после запроса
   клиента. Пока клиент LAN не спросил имя зоны, адресов у такой записи нет — это нормальное состояние.
 * Фильтр `where name=...` в меню `/ip dns cache` молча игнорируется, поэтому сравнение имён делается
-  вручную (`:find` для «содержит», `:pick` для «заканчивается на»).
+  вручную. «По вхождению» больше не сравнивается: такое правило затягивало чужие домены (запись
+  `t.co` ловила `avatars.githubusercontent.com` и `quizlet.com`), и удалённый из `routing.yml` хост
+  продолжал ходить через туннель. Сопоставление идёт по словарям имён и CNAME-целей, а зоны — по
+  хвосту через `:pick`.
 
 ---
 
 ## 6. `vpn-ips-apply` — стадия 2 (применение)
 
-Переносит `vpn-stage` в боевые списки и в объединяющий `vpn-dst`. Заменяются **только свои** записи
-(комментарий `AUTO:<list>`), поэтому адреса, добавленные руками, переживают обновление.
+Пересобирает списки сервисов из `vpn-stage` и убирает записи списков, которых в `routing.yml` больше
+нет. Заменяются **только свои** записи (комментарий `AUTO:<list>`), поэтому адреса, добавленные
+руками, переживают обновление.
 
 ```mermaid
 flowchart TD
@@ -254,27 +267,52 @@ flowchart TD
     C -->|"нет"| D["foreach списков сервисов из routing.yml"]
     D --> D1["new = записи vpn-stage с comment = этот список"]
     D1 --> D2{"new не пуст"}
-    D2 -->|"нет"| D3["список не меняется —<br/>источник упал, старое содержимое сохраняется"]
-    D2 -->|"да"| D4["удалить свои старые записи этого списка<br/>с комментарием AUTO:"]
-    D4 --> D5["перенести new с comment=AUTO:имя списка,<br/>конфликт с ручной записью = duplicate skipped"]
-    D3 --> E["объединяющий список DST:<br/>удалить свои AUTO-записи, залить все записи vpn-stage"]
+    D2 -->|"нет"| D3["список не меняется (list kept):<br/>стейджинг этого списка неполный<br/>или список убран из конфигурации"]
+    D2 -->|"да"| D4["удалить свои старые записи этого списка<br/>с комментарием AUTO:&lt;list&gt;"]
+    D4 --> D5["перенести new с comment=AUTO:&lt;list&gt;,<br/>конфликт с ручной записью = duplicate skipped"]
+    D3 --> E["дешёвая проверка сирот: число AUTO-записей<br/>больше суммы известных? → проход по AUTO-записям,<br/>удаление тех, чей список не в routing.yml"]
     D5 --> E
-    E --> F["удалить все записи vpn-stage<br/>и залогировать размер каждого списка и DST"]
+    E --> F["удалить все записи vpn-stage"]
     F --> G(["log vpn-ips-apply: done"])
 ```
 
 * Порядок важен: сначала удаляются свои старые записи, потом добавляются новые. Ручная запись с тем же
   адресом остаётся, а `add` из стейджинга молча падает в `on-error` и увеличивает счётчик `duplicate`.
-* Если источник упал, в `vpn-stage` просто нет его записей — список остаётся нетронутым (это и есть
-  защита от «пустого» обновления). Именно поэтому `--setup`, который предварительно очистил списки,
-  требует повторного `--update` после сбоя.
+* Если источник или резолв упал, стадия 1 **выбрасывает** стейджинг этого списка — здесь у него нет
+  записей, и список остаётся нетронутым (защита от сокращения при сетевом сбое). Именно поэтому
+  `--setup`, который предварительно очистил списки, требует повторного `--update` после сбоя.
+* Записи `AUTO:*` в списках, которых нет в `routing.yml` (удалили сервис или переименовали `list`),
+  удаляются: проверка «сколько всего AUTO-записей» дешёвая, а полный проход с чтением `list` каждой
+  записи (~15 с на этом роутере) выполняется только когда счётчики разошлись.
 * `vpn-stage` очищается в конце — стадия 2 применяет ровно то, что было собрано одной стадией 1.
+* Объединяющий `vpn-dst` здесь **не** трогается: это работа стадии 3.
 
 ---
 
-## 7. `vpn-host-sync` — добор wildcard-имён
+## 7. `vpn-dst-build` — стадия 3 (объединяющий список)
 
-Третья стадия, работает **между** ночными обновлениями (`SYNC_INTERVAL`, по умолчанию 5 минут).
+Строит `vpn-dst` — список, который читают правило mangle и правила `raw notrack` — только из списков
+сервисов. Адрес, который перестал выводиться из `routing.yml`, не попадает в списки сервисов, поэтому
+не может остаться и здесь. Ручные записи в `vpn-dst` (комментарий не `AUTO:*`) не трогаются.
+
+```mermaid
+flowchart TD
+    A(["vpn-dst-build: стадия 3"]) --> B["удалить свои AUTO-записи из vpn-dst"]
+    B --> C["foreach списков сервисов из routing.yml"]
+    C --> D["взять записи с comment=AUTO:&lt;list&gt;<br/>и добавить их адреса в vpn-dst как AUTO:vpn-dst"]
+    D --> E(["log: vpn-dst = N entries (столько-то добавлено,<br/>столько-то duplicate(s) skipped)"])
+```
+
+* Почему отдельный скрипт: пересборка шести списков и объединяющего списка вместе не укладывается в
+  60 с REST-лимита (проверено на стенде — первая версия «apply + dst» упиралась в `Session closed`).
+* Раньше `vpn-dst` собирался из `vpn-stage`; теперь источник — живые списки сервисов. Это значит, что
+  список, который остался на прежнем содержимом из-за сбоя, всё равно целиком попадает в `vpn-dst`.
+
+---
+
+## 8. `vpn-host-sync` — добор wildcard-имён
+
+Четвёртая стадия, работает **между** ночными обновлениями (`SYNC_INTERVAL`, по умолчанию 5 минут).
 Только добавляет адреса: чистка устаревших остаётся за `vpn-ips-apply`.
 
 ```mermaid
@@ -298,7 +336,7 @@ flowchart TD
 
 ---
 
-## 8. `--test`: приёмочные тесты
+## 9. `--test`: приёмочные тесты
 
 Проверяются не только коды ответов, но и то, что трафик реально ушёл в туннель: remote IP каждого
 ответа обязан попадать в `vpn-dst`. Подробная таблица тестов — в
@@ -334,7 +372,7 @@ flowchart TD
 
 ---
 
-## 9. `--cleanup`: снос конфигурации
+## 10. `--cleanup`: снос конфигурации
 
 Меняет боевое состояние: удаляет всё, что создал скрипт. Текст сноса тоже генерируется на месте
 (heredoc + `sync_params`), поэтому переопределения `.env` (имя таблицы, списки) соблюдаются.
@@ -344,11 +382,11 @@ flowchart TD
     A(["main_cleanup"]) --> B["heredoc: vpn-cleanup.rsc<br/>+ sync_params на него"]
     B --> C["push_script vpn-cleanup + run_script"]
     C --> C1["удалить правила mangle, raw, filter<br/>с комментарием vpn-tunnel:"]
-    C1 --> C2["удалить списки vpn-* и легаси:<br/>toVPN, toVPN-Telegram, vpn-test-list, p2-stage, p3-list, p3rest"]
+    C1 --> C2["удалить списки vpn-* и легаси:<br/>toVPN, toVPN-Telegram, vpn-test-list, p2-stage, p3-list, p3rest,<br/>плюс все записи AUTO:* (списки, которых уже нет в routing.yml)"]
     C2 --> C3["удалить маршруты и таблицу TBL"]
     C3 --> C4["удалить планировщики vpn-ips-update и vpn-host-sync"]
     C4 --> C5["удалить файлы vpn-*"]
-    C5 --> D["DELETE /system/script/ID для vpn-ips-update, vpn-ips-apply,<br/>vpn-host-sync, vpn-setup, vpn-cleanup"]
+    C5 --> D["DELETE /system/script/ID для vpn-ips-update, vpn-ips-apply,<br/>vpn-dst-build, vpn-host-sync, vpn-setup, vpn-cleanup"]
     D --> E(["show_objects: проверка, что объектов не осталось"])
 ```
 
@@ -357,7 +395,7 @@ flowchart TD
 
 ---
 
-## 10. Последовательность REST-вызовов при `--setup`
+## 11. Последовательность REST-вызовов при `--setup`
 
 ```mermaid
 sequenceDiagram
@@ -378,10 +416,13 @@ sequenceDiagram
     M->>G: /tool fetch ipv4-aggregated.txt
     G-->>M: списки префиксов
     M->>M: vpn-stage, резолв имён, скан кэша DNS
-    M-->>H: 200 OK, стадия 1 из 2
+    M-->>H: 200 OK, стадия 1 из 3
     H->>M: POST /system/script/run vpn-ips-apply
-    M->>M: замена AUTO-записей в vpn-* и vpn-dst
-    M-->>H: 200 OK, стадия 2 из 2
+    M->>M: пересборка списков vpn-* и удаление AUTO-записей<br/>списков, которых нет в routing.yml
+    M-->>H: 200 OK, стадия 2 из 3
+    H->>M: POST /system/script/run vpn-dst-build
+    M->>M: пересборка vpn-dst из списков сервисов
+    M-->>H: 200 OK, стадия 3 из 3
     H->>M: POST /system/script/run vpn-host-sync
     M-->>H: 200 OK
     H->>M: GET address-list, GET /log
@@ -394,7 +435,7 @@ sequenceDiagram
 
 ---
 
-## 11. Карта кода
+## 12. Карта кода
 
 | Где | Роль |
 |-----|------|
@@ -412,18 +453,18 @@ sequenceDiagram
 
 | Режим | Меняет роутер | Что запускает |
 |-------|---------------|---------------|
-| `--setup`, `--all`, без аргумента | да | `vpn-setup`, затем `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync`, отчёт и тесты |
-| `--update`, `--update-only` | только списки | `vpn-ips-update`, `vpn-ips-apply`, `vpn-host-sync` |
+| `--setup`, `--all`, без аргумента | да | `vpn-setup`, затем `vpn-ips-update`, `vpn-ips-apply`, `vpn-dst-build`, `vpn-host-sync`, отчёт и тесты |
+| `--update`, `--update-only` | только списки | `vpn-ips-update`, `vpn-ips-apply`, `vpn-dst-build`, `vpn-host-sync` |
 | `--verify` | нет | только `GET`-запросы и печать состояния |
 | `--test` | нет | 11 https-запросов с этой машины |
-| `--cleanup` | да (удаляет всё своё) | `vpn-cleanup`, затем `DELETE` пяти скриптов |
+| `--cleanup` | да (удаляет всё своё) | `vpn-cleanup`, затем `DELETE` шести скриптов |
 | `--print-rsc` | нет | ничего, печатает встроенные тексты |
 | `--dry-run` | нет | печатает план REST-запросов (GET-ы при этом выполняются) |
 | `-h`, `--help`, `help` | нет | печатает справку |
 
 ---
 
-## 12. Что важно помнить о потоке
+## 13. Что важно помнить о потоке
 
 * **Ошибки обрабатываются явно** (в Go — возвращаемые ошибки и `ErrFailed`, в RouterOS-скриптах —
   `on-error={}` и проверка тела ответа). Поэтому «тихий» отказ возможен только там, где он осознан

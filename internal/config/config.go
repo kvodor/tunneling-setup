@@ -48,6 +48,7 @@ const (
 	SetupScript   = "vpn-setup"
 	UpdateScript  = "vpn-ips-update"
 	ApplyScript   = "vpn-ips-apply"
+	DstScript     = "vpn-dst-build"
 	SyncScript    = "vpn-host-sync"
 	CleanupScript = "vpn-cleanup"
 )

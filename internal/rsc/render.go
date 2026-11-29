@@ -3,7 +3,10 @@
 // The texts are embedded verbatim from internal/rsc/*.rsc. They hold no routed
 // resources: the address lists, sources, hostnames and wildcard zones are
 // placeholders ({{LISTS}}, {{SRCS}}, {{HOSTS}}, {{WILD}}, {{APPLY_LISTS}},
-// {{CLEANUP_LISTS}}) that are filled from routing.yml on every push. The .env
+// {{CLEANUP_LISTS}}) that are filled from routing.yml on every push.
+// {{APPLY_LISTS}} is the list of service address lists and is used by both
+// stages of the refresh: vpn-ips-update marks the lists whose staging finished,
+// vpn-ips-apply rebuilds them. The .env
 // parameters (LAN/GW/TBL/DST/STAGE, scheduler times) are substituted in the same
 // pass. Everything else - including the comments that document RouterOS quirks -
 // stays as it is: those workarounds are what makes the scripts work on the
@@ -21,9 +24,9 @@ import (
 )
 
 // Names lists the embedded scripts in the order they are pushed by --setup.
-var Names = []string{"vpn-setup", "vpn-ips-update", "vpn-ips-apply", "vpn-host-sync"}
+var Names = []string{"vpn-setup", "vpn-ips-update", "vpn-ips-apply", "vpn-dst-build", "vpn-host-sync"}
 
-//go:embed vpn-setup.rsc vpn-ips-update.rsc vpn-ips-apply.rsc vpn-host-sync.rsc vpn-cleanup.rsc
+//go:embed vpn-setup.rsc vpn-ips-update.rsc vpn-ips-apply.rsc vpn-dst-build.rsc vpn-host-sync.rsc vpn-cleanup.rsc
 var files embed.FS
 
 // The patterns mirror the sed -e expressions of sync_params in the bash script;

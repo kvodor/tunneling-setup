@@ -23,8 +23,8 @@ func stubPing(t *testing.T, reachable, available bool) {
 	t.Cleanup(func() { pingGateway = old })
 }
 
-// The whole --setup cycle in the bash order: preflight, four pushes, vpn-setup,
-// then the three update stages.
+// The whole --setup cycle in the bash order: preflight, five pushes, vpn-setup,
+// then the update stages.
 func TestSetupOrderAndOutput(t *testing.T) {
 	stubPing(t, true, true)
 	fake := &routerFake{}
@@ -36,10 +36,11 @@ func TestSetupOrderAndOutput(t *testing.T) {
 		t.Fatalf("Setup: %v\n%s", err, buf.String())
 	}
 
-	wantSeq := "push:vpn-ips-update,push:vpn-ips-apply,push:vpn-host-sync,push:vpn-setup," +
+	wantSeq := "push:vpn-ips-update,push:vpn-ips-apply,push:vpn-dst-build,push:vpn-host-sync,push:vpn-setup," +
 		"run:vpn-setup," +
 		"push:vpn-ips-update,run:vpn-ips-update," +
 		"push:vpn-ips-apply,run:vpn-ips-apply," +
+		"push:vpn-dst-build,run:vpn-dst-build," +
 		"push:vpn-host-sync,run:vpn-host-sync"
 	if got := strings.Join(sequence(fake.snapshot()), ","); got != wantSeq {
 		t.Errorf("operation sequence = %s, want %s", got, wantSeq)
@@ -124,8 +125,8 @@ func TestSetupStopsWhenVpnSetupFails(t *testing.T) {
 	if strings.Contains(out, "== Refresh IP lists") {
 		t.Error("the update must not start when the configuration was not applied")
 	}
-	if got := pushes(fake.snapshot()); len(got) != 4 {
-		t.Errorf("pushed %v, want the four scripts only", got)
+	if got := pushes(fake.snapshot()); len(got) != 5 {
+		t.Errorf("pushed %v, want the five scripts only", got)
 	}
 }
 
@@ -146,19 +147,21 @@ func TestSetupDryRunPlansOnly(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(plan.String()), "\n")
-	if len(lines) != 11 { // 4 pushes + run vpn-setup + 3 x (push + run)
-		t.Fatalf("planned %d request(s), want 11:\n%s", len(lines), plan.String())
+	if len(lines) != 14 { // 5 pushes + run vpn-setup + 4 x (push + run)
+		t.Fatalf("planned %d request(s), want 14:\n%s", len(lines), plan.String())
 	}
-	if got := PlannedRequests(); got != 11 {
-		t.Errorf("PlannedRequests = %d, want 11", got)
+	if got := PlannedRequests(); got != 14 {
+		t.Errorf("PlannedRequests = %d, want 14", got)
 	}
 
 	wantPrefixes := []string{
 		"PATCH /system/script/*vpn-ips-update", "PATCH /system/script/*vpn-ips-apply",
-		"PATCH /system/script/*vpn-host-sync", "PATCH /system/script/*vpn-setup",
+		"PATCH /system/script/*vpn-dst-build", "PATCH /system/script/*vpn-host-sync",
+		"PATCH /system/script/*vpn-setup",
 		"POST /system/script/run",
 		"PATCH /system/script/*vpn-ips-update", "POST /system/script/run",
 		"PATCH /system/script/*vpn-ips-apply", "POST /system/script/run",
+		"PATCH /system/script/*vpn-dst-build", "POST /system/script/run",
 		"PATCH /system/script/*vpn-host-sync", "POST /system/script/run",
 	}
 	for i, want := range wantPrefixes {
