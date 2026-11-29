@@ -1,6 +1,6 @@
 # Туннельная маршрутизация YouTube / Instagram / LinkedIn / Telegram / X (x.com), Cardinal, Modirum и Guitar Pro через RaspberryPi → VPS
 
-`mikrotik-routing` — утилита на Go, которая настраивает MikroTik так, чтобы трафик к заданным
+`mikrotik-routing` — утилита на Rust (Tokio), которая настраивает MikroTik так, чтобы трафик к заданным
 ресурсам уходил **не напрямую в интернет**, а через RaspberryPi (192.168.88.186), который
 завершает его в OpenConnect-туннель до VPS.
 
@@ -62,7 +62,7 @@
 
 ## Как это работает на MikroTik
 
-Вся конфигурация создаётся RouterOS-скриптом `vpn-setup` (шаблон — `internal/rsc/vpn-setup.rsc`,
+Вся конфигурация создаётся RouterOS-скриптом `vpn-setup` (шаблон — `assets/rsc/vpn-setup.rsc`,
 встроен в бинарь; списки и остальные ресурсы подставляются из `routing.yml` при заливке через
 REST). Скрипт идемпотентен: при
 каждом запуске он сначала снимает свои прошлые объекты (все помечены комментарием с префиксом
@@ -111,10 +111,11 @@ REST). Скрипт идемпотентен: при
 * **Хост для запуска:** Windows (нативно или в WSL Ubuntu), из каталога проекта. Шлюз по
   умолчанию на этом хосте — MikroTik 192.168.88.1 (тесты идут с него, поэтому трафик реально
   заворачивается).
-* **Сборка:** Go 1.22+; внешних зависимостей нет — `curl` и `python3` в рантайме не нужны.
-  * Windows (PowerShell): `go build -o mikrotik-routing.exe ./cmd/mikrotik-routing` или
-    `powershell -ExecutionPolicy Bypass -File .\build-windows.ps1`;
-  * Linux/WSL: `go build -o mikrotik-routing ./cmd/mikrotik-routing`.
+* **Сборка:** Rust 1.80+ с Tokio (асинхронный рантайм); внешних программ в рантайме нет —
+  `curl` и `python3` не нужны, тексты RouterOS-скриптов (`assets/rsc/*.rsc`) встроены в бинарь.
+  * Windows (PowerShell): `cargo build --release` → `target\release\mikrotik-routing.exe`;
+  * Linux/WSL: `cargo build --release` → `target/release/mikrotik-routing`;
+  * положите бинарь рядом с `routing.yml` и `.env` (в каталог проекта) — он ищет их «рядом с собой».
 * **Файл `routing.yml` обязателен для всех режимов.** В нём заданы маршрутизируемые ресурсы
   (списки, источники, домены, wildcard-зоны) и приёмочные проверки; без него режимы завершаются
   ошибкой с подсказкой про `routing.example.yml`. Другой файл: `--config PATH` или `CONFIG_FILE`.
@@ -188,8 +189,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cp .env.example .env"
 
 ```bash
 cp .env.example .env                                        # и вписать MT_HOST / MT_USER / MT_PASS
-go build -o mikrotik-routing ./cmd/mikrotik-routing          # Linux/WSL
-go build -o mikrotik-routing.exe ./cmd/mikrotik-routing      # Windows (PowerShell)
+cargo build --release                                       # Rust/Tokio (обе платформы)
+cp target/release/mikrotik-routing .                        # бинарь рядом с .env и routing.yml
 ```
 
 Затем полный прогон «с нуля / поверх текущего состояния» — настройка + обновление списков + тесты:
@@ -252,7 +253,7 @@ all acceptance tests PASSED
 | `--test` | только приёмочные тесты (10 URL) с проверкой, что remote IP попадает в `vpn-dst` |
 | `--cleanup` | удалить всё, что создала утилита: правила по тегу, списки, таблицу `vpn`, маршрут, оба планировщика, файлы и RouterOS-скрипты |
 | `--print-rsc` | напечатать встроенные RouterOS-скрипты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` (для проверки/копипаста) |
-| `--print-config` | напечатать эффективную конфигурацию из `routing.yml` (нормализованный YAML); роутер не затрагивается, доступы не нужны. Файл выбирается `--config PATH` или `CONFIG_FILE` |
+| `--print-config` | напечатать эффективную конфигурацию из `routing.yml` (нормализованный YAML); роутер не затрагивается, доступы не нужны. Файл выбирается `--config PATH` или `CONFIG_FILE`. В Rust-версии формат — serde_yaml (отступ 2 пробела, без лишних кавычек), содержимое то же |
 | `--dry-run` | **план вместо применения**: печатает REST-запросы, которые отправил бы режим, и ничего не меняет; сочетается с любым режимом (`--setup --dry-run`) |
 | `-h`, `--help`, `help` | краткая справка |
 
@@ -295,7 +296,7 @@ SYNC_INTERVAL=5m                # как часто доборы wildcard-имё
 
 ## Что именно маршрутизируется
 
-**Маршрутизируемые ресурсы задаются только в `routing.yml`.** В `internal/rsc/*.rsc` нет ни одного
+**Маршрутизируемые ресурсы задаются только в `routing.yml`.** В `assets/rsc/*.rsc` нет ни одного
 имени или адреса: на их месте стоят подстановки (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`,
 `{{APPLY_LISTS}}`, `{{CLEANUP_LISTS}}`), которые заполняются из конфигурации при каждом
 `--setup` / `--update` / `--print-rsc`. Поэтому новый хост добавляется правкой `routing.yml` и
@@ -541,22 +542,16 @@ HTTPS-запросов с этого хоста) и проверяет не то
 
 | Файл | Назначение |
 |------|------------|
-| `cmd/mikrotik-routing/main.go` | точка входа: режимы, `--dry-run`, справка, коды возврата |
-| `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
-| `internal/ros/` | REST-клиент RouterOS (Basic auth, таймауты, заливка/запуск скриптов, `DELETE`) |
-| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры стенда — из `.env` |
-| `internal/report/` | отчёт `--verify` и `--update`: таблица, маршрут, правила, скрипты, планировщики, списки, лог |
-| `internal/config/` | чтение `.env`, значения по умолчанию, фиксированные имена объектов |
+| `src/` | **Rust/Tokio-реализация:** `main.rs` (режимы, `--dry-run`, коды возврата), `config.rs` (`.env`), `routing.rs` (`routing.yml` + валидация), `ros.rs` (REST-клиент), `rsc.rs` (встроенные тексты и подстановки), `report.rs` (отчёт), `modes/` (режимы), `ping.rs`, `net.rs`, `sha256.rs`, `console.rs` |
+| `Cargo.toml`, `Cargo.lock` | крейт `mikrotik-routing` (Tokio, reqwest+rustls, serde/serde_json/serde_yaml); `target/` в git не хранится |
+| `assets/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` / `vpn-cleanup` (встраиваются в бинарь через `include_str!`): ресурсы подставляются из `routing.yml`, параметры стенда — из `.env` |
 | `.env` | **(в git не хранится)** логины/пароли и параметры стенда; читается рядом с бинарём |
 | `.env.example` | шаблон `.env` без секретов: `cp .env.example .env` и вписать свои значения |
-| `go.mod` | модуль `miktunnel`; единственная зависимость — `gopkg.in/yaml.v3` |
-| `vendor/` | зависимости зафиксированы в репозитории (`go mod vendor`), сборка работает без сети |
 | `routing.yml` | **конфигурация маршрутизации** (секретов нет): параметры роутера, сервисы, источники IP-листов, домены, wildcard-зоны, приёмочные проверки; загрузка и проверка — `--print-config` |
 | `routing.example.yml` | шаблон `routing.yml` для нового стенда |
-| `.gitignore` | игнорирует `.env`, локальные логи и собранный бинарь |
+| `.gitignore` | игнорирует `.env`, локальные логи, собранные бинари и `target/` |
 | `auto_update_mikrotik_ips.sh` | обёртка: `--update` (обновить IP-списки) / `--verify` |
 | `test-connectivity.sh` | обёртка: `--test` (приёмочные тесты) |
-| `build-windows.ps1` | сборка нативного Windows-бинаря `mikrotik-routing.exe` (рядом с `routing.yml` и `.env`) |
 | `AGENTS.md` | краткая памятка для AI-агентов/разработчиков: как запускать, проверять и что нельзя ломать |
 | `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения — режимы, `vpn-setup`, стадии обновления списков, `vpn-host-sync`, тесты, снос |
 | `README.md` | этот документ: как работает, как запускать, диагностика, история |
@@ -606,7 +601,7 @@ HTTPS-запросов с этого хоста) и проверяет не то
 в разбивке по сервисам; для самой маршрутизации достаточно `vpn-dst`.
 
 **Новый ресурс / источник IP-листов.** Всё, что маршрутизируется, задаётся **только** в
-`routing.yml`; `internal/rsc/*.rsc` — шаблоны без имён и адресов.
+`routing.yml`; `assets/rsc/*.rsc` — шаблоны без имён и адресов.
 
 1. добавьте сервис (или допишите в существующий) в `services`:
 
@@ -761,7 +756,7 @@ anycast-адреса двух имён лог вводил в заблужден
 **Комментарий `#` в RouterOS-скрипте — только отдельной строкой.** `:set zone ... # пояснение`
 даёт `expected end of command (line N column M)`, и REST-запуск скрипта падает целиком (так падал
 `vpn-host-sync` при первом заходе — ошибка возвращается в теле HTTP-ответа и печатается как
-`RouterOS script 'vpn-host-sync' failed`). Тексты скриптов лежат в `internal/rsc/*.rsc` — соблазн
+`RouterOS script 'vpn-host-sync' failed`). Тексты скриптов лежат в `assets/rsc/*.rsc` — соблазн
 поставить комментарий «в хвост» строки велик, не делайте этого.
 
 **Свежий `PATCH` иногда читается как старый.** Сразу после записи `GET /system/script` может
@@ -893,15 +888,27 @@ Start-Process wsl.exe -ArgumentList '-e','bash','-c','cd /mnt/e/Code/setup-wg-tu
     `vpn-extra = 8`, `vpn-dst = 176`, в логе `resolved player-assets.guitar-pro.eu -> 104.21.77.55` и
     `*.guitar-pro.eu is a wildcard - taken from the DNS cache`.
 
-### Переписывание на Go (2026-11-20)
+### Переписывание на Rust + Tokio (2026-11-29)
 
-Инструмент перенесён с bash на Go без изменения поведения на роутере: RouterOS-скрипты остались
-прежними, а оркестратор `mikrotik-routing` делает те же REST-вызовы в том же порядке. Паритет
-проверялся побайтовым сравнением вывода (`--print-rsc`, `--verify`, `--test`), планами команд
-(`--dry-run` против bash-версии на локальном фейковом RouterOS) и живыми прогонами `--update`,
-`--setup`, `--cleanup` с последующим восстановлением. Python3 и curl в рантайме больше не нужны,
-внешних Go-зависимостей нет. Bash-скрипт и его эталоны после переезда удалены, документация
-переписана под бинарь.
+Инструмент переписан на Rust 1.80+ с асинхронным рантаймом **Tokio** (`Cargo.toml`, `src/`); это
+единственная реализация в репозитории. Поведение на роутере не изменилось: те же
+`assets/rsc/*.rsc` (встраиваются через `include_str!`), те же режимы, тот же порядок REST-вызовов,
+те же тексты отчёта и коды возврата.
+
+* HTTP — `reqwest` (rustls) с таймаутами по запросу: 30 с GET, 120 с заливка/запуск скрипта, 60 с
+  DELETE; Basic auth; тело ошибки RouterOS сохраняется и печатается.
+* Приёмочные проверки — асинхронные GET-запросы с `Connection: close`, без редиректов, с
+  определением remote IP; попадание адреса в `vpn-dst` считается по префиксам (`src/net.rs`).
+* `--dry-run` печатает строки `METHOD /path digest=<12 hex>` (SHA-256 реализован в
+  `src/sha256.rs`, чтобы не тянуть зависимость) и считает запросы так же, как прежняя версия.
+* Паритет проверялся на стенде против прежней сборки до её удаления из репозитория:
+  `--print-rsc` и `--verify` совпадали побайтово (582 строки текстов скриптов, полный отчёт о
+  состоянии), `--update --dry-run` — включая digest'ы, `--update` прошёл те же три стадии,
+  `--test` — 11 из 11 PASS. Тесты: `cargo test` (39 тестов: разбор `.env` и `routing.yml`,
+  подстановки в шаблоны, REST-клиент на локальном сервере-заглушке, `--dry-run`, отчёт,
+  приёмочные проверки).
+* До этого инструмент жил как bash-скрипт, затем как промежуточная переписанная версия; обе
+  заменены Rust-реализацией (в репозитории осталась только она; история — в git).
 
 ### Последний приёмочный прогон (2026-11-14)
 

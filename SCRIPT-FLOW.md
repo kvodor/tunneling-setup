@@ -1,8 +1,8 @@
 # Поток выполнения `mikrotik-routing`
 
-Схемы собраны по коду утилиты: Go-часть (`cmd/` + `internal/`: разбор `.env` и `routing.yml`,
-REST-транспорт, режимы) и встроенные шаблоны RouterOS-скриптов (`internal/rsc/*.rsc`), в которые при
-заливке подставляются ресурсы из `routing.yml` и параметры `.env`.
+Схемы собраны по коду утилиты: Rust-часть (`src/`: разбор `.env` и `routing.yml`, REST-транспорт,
+режимы) и встроенные шаблоны RouterOS-скриптов (`assets/rsc/*.rsc`), в которые при заливке
+подставляются ресурсы из `routing.yml` и параметры `.env`. Реализация одна — **Rust + Tokio**.
 
 * Источник истины по поведению, параметрам и диагностике — [README.md](README.md); этот файл только
   визуализирует поток. При правке кода или текстов `.rsc` схемы обновляются **вручную**.
@@ -51,7 +51,7 @@ flowchart LR
 
 1. **Сеть к роутеру — только REST** (`GET/PUT/PATCH/POST/DELETE` на `http://192.168.88.1/rest/...`),
    ssh не нужен. Ошибки RouterOS-скрипта приходят **в теле HTTP-ответа**, а не в `/log` роутера.
-2. **Логика на роутере, а не в Go.** Бинарь заливает пять RouterOS-скриптов и запускает их; всё, что
+2. **Логика на роутере, а не в бинаре.** Бинарь заливает пять RouterOS-скриптов и запускает их; всё,
    меняет конфигурацию, делает `vpn-setup`, всё, что наполняет списки, — `vpn-ips-update` +
    `vpn-ips-apply` + `vpn-dst-build` (+ `vpn-host-sync`).
 3. **Один REST-запуск ≤ 60 с.** Роутер через минуту отвечает `Session closed` и убивает скрипт,
@@ -439,15 +439,15 @@ sequenceDiagram
 
 | Где | Роль |
 |-----|------|
-| `internal/ros` (`Get`/`Send`/`Delete`) | REST-транспорт: Basic auth, таймауты 30/120/60 с, тело ошибки сохраняется |
-| `internal/ros` (`ScriptID`/`PushScript`/`RunScript`) | `.id` по имени, `PATCH`/`PUT` с CR-strip и JSON без HTML-экранирования, `POST /system/script/run` с повтором при `404` |
-| `internal/ros` (`List`/`Count`/`SystemResource`) | разбор JSON (числа как `json.Number`), размеры списков, `/system/resource` |
-| `internal/rsc` (`Render`) | подстановка ресурсов из `routing.yml` (`LISTS`/`SRCS`/`HOSTS`/`WILD`/...) и параметров `.env` в шаблоны `.rsc` |
-| `internal/report` (`ShowEnv`/`Objects`/`Lists`/`LogTail`) | отчёт: окружение, таблица, маршрут, правила по тегу, скрипты, планировщики, файлы, размеры списков, лог |
-| `internal/modes` (`Setup`/`Update`/`Verify`/`Test`/`Cleanup`/`PrintRSC`) | режимы работы |
-| `internal/modes` (`loadDST`/`ipInDST`/`runTest`) | снимок `vpn-dst`, проверка «IP покрыт списком» (`net/netip`), одна приёмочная проверка |
-| `internal/modes` (`preflight`) | `ShowEnv`, доступность REST, `ping` шлюза туннеля |
-| `cmd/mikrotik-routing` (`run`/`runMode`/`splitDryRun`) | диспетчер режимов, `--dry-run`, коды возврата |
+| `src/ros.rs` (`get`/`send`/`delete`) | REST-транспорт: Basic auth, таймауты 30/120/60 с, тело ошибки сохраняется |
+| `src/ros.rs` (`script_id`/`push_script`/`run_script`) | `.id` по имени, `PATCH`/`PUT` с CR-strip и компактным JSON, `POST /system/script/run` с повтором при `404` |
+| `src/ros.rs` (`list`/`count`/`system_resource`) | разбор JSON (числа как в ответе), размеры списков, `/system/resource` |
+| `src/rsc.rs` (`render`) | подстановка ресурсов из `routing.yml` (`LISTS`/`SRCS`/`HOSTS`/`WILD`/...) и параметров `.env` в шаблоны `assets/rsc/*.rsc` |
+| `src/report.rs` (`show_env`/`objects`/`lists`/`log_tail`) | отчёт: окружение, таблица, маршрут, правила по тегу, скрипты, планировщики, файлы, размеры списков, лог |
+| `src/modes/` (`setup`/`update`/`verify`/`test`/`cleanup`/`print_rsc`) | режимы работы |
+| `src/modes/test.rs` (`load_dst`/`ip_in_dst`/`run_test`) | снимок `vpn-dst`, проверка «IP покрыт списком» (`src/net.rs`), одна приёмочная проверка |
+| `src/modes/setup.rs` (`preflight`) | `show_env`, доступность REST, `ping` шлюза туннеля |
+| `src/main.rs` (`run`/`run_with`/`dispatch`/`split_args`) | диспетчер режимов, `--dry-run`, коды возврата |
 
 Побочные эффекты режимов:
 
@@ -466,7 +466,7 @@ sequenceDiagram
 
 ## 13. Что важно помнить о потоке
 
-* **Ошибки обрабатываются явно** (в Go — возвращаемые ошибки и `ErrFailed`, в RouterOS-скриптах —
+* **Ошибки обрабатываются явно** (в Rust — `Result` и `Error::Failed`, в RouterOS-скриптах —
   `on-error={}` и проверка тела ответа). Поэтому «тихий» отказ возможен только там, где он осознан
   (например, добавление уже существующей записи в список).
 * **Порядок «сначала конфигурация, потом списки»**: `vpn-setup` очищает управляемые списки, поэтому

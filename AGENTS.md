@@ -10,32 +10,27 @@ RaspberryPi (192.168.88.186) → OpenConnect-туннель до VPS.
 
 | Файл | Роль |
 |------|------|
-| `cmd/mikrotik-routing/` | точка входа: режимы, `--dry-run`, справка, коды возврата |
-| `internal/config/` | чтение `.env` (CR-strip, значения по умолчанию), фиксированные имена объектов |
-| `internal/ros/` | REST-клиент: Basic auth, таймауты, `PUT`/`PATCH`/`POST /system/script/run`/`DELETE` |
-| `internal/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` / `vpn-cleanup` (`go:embed`): ресурсы подставляются из `routing.yml`, параметры `.env` — при заливке |
-| `internal/report/` | отчёт `--verify`/`--update` (таблица, маршрут, правила, скрипты, списки, лог) |
-| `internal/modes/` | режимы: `--setup`, `--update`, `--verify`, `--test`, `--cleanup`, `--print-rsc` |
-| `internal/modes/ping_unix.go`, `ping_windows.go` | платформенные флаги `ping`: POSIX `-c/-W`, Windows `-n/-w` |
-| `internal/report/console_windows.go` | включает ANSI VT в legacy-консоли Windows |
-| `internal/routing/` | загрузка и валидация `routing.yml`, производные значения (списки, источники, хосты, wildcard) |
+| `src/` | **Rust/Tokio-реализация:** `main.rs` (диспетчер режимов, `--dry-run`, справка, коды возврата), `config.rs` (`.env`), `routing.rs` (`routing.yml` + валидация + производные массивы), `ros.rs` (REST-клиент), `rsc.rs` (встроенные тексты + подстановки), `report.rs` (отчёт), `modes/` (режимы), `net.rs` (префиксы), `ping.rs`, `sha256.rs` (digest плана), `console.rs` (ANSI на Windows), `test_server.rs` (заглушка RouterOS для тестов) |
+| `Cargo.toml`, `Cargo.lock` | крейт `mikrotik-routing`: Tokio, reqwest (rustls), serde/serde_json/serde_yaml; `target/` в git не хранится |
+| `assets/rsc/` | шаблоны RouterOS-скриптов `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` / `vpn-dst-build` / `vpn-host-sync` / `vpn-cleanup` (встраиваются через `include_str!`): ресурсы подставляются из `routing.yml`, параметры `.env` — при заливке |
 | `routing.yml`, `routing.example.yml` | конфигурация маршрутизации (без секретов) и её шаблон |
-| `vendor/` | зависимости (`gopkg.in/yaml.v3`), зафиксированы для сборки без сети |
 | `.env` | секреты и параметры стенда (**не в git**), шаблон — `.env.example` |
 | `auto_update_mikrotik_ips.sh`, `test-connectivity.sh` | тонкие обёртки над бинарём (`--update` / `--verify` / `--test`) |
-| `build-windows.ps1` | сборка нативного Windows-бинаря `mikrotik-routing.exe` |
 | `README.md` | полная документация: схема, команды, тесты, диагностика, история |
 | `SCRIPT-FLOW.md` | диаграммы Mermaid: поток выполнения (режимы, `vpn-setup`, стадии обновления списков, `vpn-host-sync`, тесты, `cleanup`) |
 
 ## Обязательная проверка перед сдачей задачи
 
 ```bash
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go vet ./... && go test ./..."                          # unit-тесты: без сети и без роутера
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && go build -o mikrotik-routing ./cmd/mikrotik-routing"   # сборка (Linux/WSL)
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && GOOS=windows GOARCH=amd64 go build -o /tmp/mikrotik-routing.exe ./cmd/mikrotik-routing"  # Windows-сборка
-wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --verify"                           # состояние, ничего не меняет
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cargo test"                                            # тесты (39): без сети и без роутера
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cargo build --release"                                 # сборка (Tokio)
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cargo fmt --check && cargo clippy --all-targets"       # форматирование и линт
+wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && cp target/release/mikrotik-routing . && ./mikrotik-routing --verify"  # состояние, ничего не меняет
 wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"                             # 11 https-проверок, ожидается exit 0
 ```
+
+Windows-бинарь собирается нативно: `cargo build --release` в PowerShell (chocolatey-тулчейн),
+результат — `target\release\mikrotik-routing.exe` (положить рядом с `routing.yml` и `.env`).
 
 Ожидаемый результат:
 
@@ -69,7 +64,7 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
    целиком (адрес, переставший выводиться из конфигурации, уходит из туннеля), записи списков, которых
    в `routing.yml` больше нет, удаляются, а `vpn-dst` собирается заново из списков сервисов.
 3. **Маршрутизируемые ресурсы — только в `routing.yml`.** Списки, источники, домены, wildcard-зоны
-   и приёмочные проверки берутся оттуда при каждом запуске; в `internal/rsc/*.rsc` на их месте
+   и приёмочные проверки берутся оттуда при каждом запуске; в `assets/rsc/*.rsc` на их месте
    стоят подстановки (`{{LISTS}}`, `{{SRCS}}`, `{{HOSTS}}`, `{{WILD}}`, ...). Логика скриптов
    правится только в `.rsc`; добавление ресурса — правка `routing.yml` + `--setup`/`--update`,
    пересборка не нужна. На роутере скрипты перезаливаются при каждом `--setup`/`--update`, ручная
@@ -79,8 +74,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 5. **Команды — через `wsl.exe -e bash -c "…"`, сложные — файлом.** PowerShell съедает `$` и
    кавычки, поэтому многострочное/сложное писать в файл и запускать файл. Долгие прогоны
    (`--setup`, `--update`) — в фоне с выводом в файл (`> /tmp/setup.out 2>&1`). Windows-бинарь
-   собирается нативно (`build-windows.ps1` или `go build -o mikrotik-routing.exe …`) и запускается
-   из PowerShell; флаги `ping` и ANSI-цвета для Windows учтены в коде.
+   собирается нативно (`cargo build --release` в PowerShell) и запускается из PowerShell;
+   флаги `ping` и ANSI-цвета для Windows учтены в коде (`src/ping.rs`, `src/console.rs`).
 6. **`--setup` и `--cleanup` меняют боевое состояние:** полный `--setup` очищает управляемые списки,
    `--cleanup` удаляет правила, списки, таблицу `vpn`, оба планировщика и RouterOS-скрипты. Не запускать
    их «просто так» — сначала спросить (восстановление: обычный `--setup` заново наполняет списки).
@@ -98,11 +93,11 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 
 ## Ключевые технические факты
 
-* **Транспорт** — RouterOS REST API (`internal/ros`: Basic auth на `http://$MT_HOST/rest/...`):
+* **Транспорт** — RouterOS REST API (`src/ros.rs`: Basic auth на `http://$MT_HOST/rest/...`):
   создание `PUT`, правка `PATCH`, запуск `POST /system/script/run`, удаление `DELETE`. ssh/sshpass не нужны.
 * **Кроссплатформенность:** ping вызывается с POSIX-флагами (`-c1 -W2`) на Unix и с Windows-флагами
-  (`-n 1 -w 2000`) на Windows (`internal/modes/ping_*.go`); ANSI-цвета в legacy-консоли Windows
-  включаются в `internal/report/console_windows.go`. Бинарь, `.env` и `routing.yml` лежат рядом.
+  (`-n 1 -w 2000`) на Windows (`src/ping.rs`); ANSI-цвета в legacy-консоли Windows включаются в
+  `src/console.rs`. Бинарь, `.env` и `routing.yml` лежат рядом.
 * **Ошибки RouterOS-скрипта через API возвращаются в теле HTTP-ответа**, а не в `/log` роутера.
   Скрипт печатает `RouterOS script '<name>' failed: {...}` — читать надо именно это.
 * В RouterOS 7.23 у `/routing rule` **нет** `dst-address-list`, поэтому схема: mangle `mark-routing`
@@ -169,11 +164,11 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 * `PATCH /system/script` может отдать кэшированный `source`, а первый `POST /system/script/run`
   после записи — `404`; у скрипта есть повторная попытка по имени (в выводе `first start failed, retry succeeded`).
 * Параметры из `.env` и маршрутизируемые ресурсы из `routing.yml` подставляются в шаблоны
-  `internal/rsc` при каждом запуске — дублировать их в `.rsc` не нужно.
+  `assets/rsc` при каждом запуске — дублировать их в `.rsc` не нужно.
 * `--print-rsc` печатает готовые тексты `vpn-setup` / `vpn-ips-update` / `vpn-ips-apply` /
   `vpn-dst-build` / `vpn-host-sync` (роутер не затрагивается) — удобно для проверки правок без риска:
   `ENV_FILE=<тестовый .env> ./mikrotik-routing --print-rsc`.
-* **Логика RouterOS-скриптов живёт в одном месте** — `internal/rsc/*.rsc` (шаблоны встраиваются в
+* **Логика RouterOS-скриптов живёт в одном месте** — `assets/rsc/*.rsc` (шаблоны встраиваются в
   бинарь; правка логики требует пересборки). Ресурсы в шаблонах не хранятся: добавление хоста или
   списка пересборки не требует.
 
@@ -197,8 +192,8 @@ wsl.exe -e bash -c "cd /mnt/e/Code/setup-wg-tunnel && ./mikrotik-routing --test"
 
 ## Definition of Done
 
-1. `go vet ./... && go test ./...` — зелёные; `GOOS=windows GOARCH=amd64 go build` — собирается;
-   в новых файлах LF/UTF-8 без BOM.
+1. `cargo test`, `cargo build --release`, `cargo fmt --check` и `cargo clippy --all-targets` —
+   зелёные; в новых файлах LF/UTF-8 без BOM.
 2. `--verify` — состояние совпадает с описанным в README.
 3. `--test` — 11 из 11 `PASS`, exit 0.
 4. README обновлён, секретов вне `.env` нет; отдельные файлы состояния (`current-state`-подобные)

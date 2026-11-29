@@ -24,7 +24,7 @@ BIN="$DIR/mikrotik-routing"
 
 if [ ! -x "$BIN" ]; then
   echo "mikrotik-routing not found at $BIN - build it:" >&2
-  echo "  cd \"$DIR\" && go build -o mikrotik-routing ./cmd/mikrotik-routing" >&2
+  echo "  cd \"$DIR\" && cargo build --release && cp target/release/mikrotik-routing ." >&2
   exit 2
 fi
 

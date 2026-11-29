@@ -4,6 +4,9 @@
 # Локальные артефакты запусков
 *.log
 
-# Собранный бинарь (go build -o mikrotik-routing ./cmd/mikrotik-routing)
+# Собранный бинарь (cargo build --release + копия target/release/mikrotik-routing)
 /mikrotik-routing
 /mikrotik-routing.exe
+
+# Rust: каталог сборки
+/target
